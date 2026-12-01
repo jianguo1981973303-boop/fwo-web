@@ -14,7 +14,13 @@ import {
   guessHeatingRateFromFileName,
   readTextFileFromBrowser
 } from '../src/utils/fileParser.js';
-import { readExcelFileFromBrowser, buildExcelBytes } from '../src/utils/excelAdapter.js';
+import {
+  buildExcelBytes,
+  inspectExcelWorkbook,
+  readExcelFileFromBrowser,
+  readExcelSheetsBatch
+} from '../src/utils/excelAdapter.js';
+import { detectTgaColumns, resolveSheetHeatingRate } from '../src/utils/tgaHeuristics.js';
 import {
   buildCurveRows,
   buildFitRows,
@@ -211,6 +217,76 @@ await runTest('5. Canvas 2D 纯白底 1600×1050 渲染、水印与缩放平移�
     const panned = panViewport(zoomed, plot, -40, 20);
     assert.ok(panned.left >= 0 && panned.top >= 0);
   }
+});
+
+await runTest('6. 中文仪器工作簿预览、选表、列映射与 FWO 端到端计算', async () => {
+  const mock = getMockExperiment();
+  const instrumentHeaders = [
+    '时间', '程序温度', '样品温度', '样品气体流速', '系统气体流速', '未减的重量', '基线重量', 'wt%'
+  ];
+  const dataSheets = mock.runs.map(({ heatingRate, rawPoints }) => {
+    const headers = heatingRate === 10 ? instrumentHeaders.slice(0, -1) : instrumentHeaders;
+    const firstPoint = rawPoints[0];
+    const rows = rawPoints.map(({ temp, mass }) => {
+      const row = [(temp - firstPoint.temp) / heatingRate, temp + 8, temp, 40, 60, mass, 0];
+      if (heatingRate !== 10) row.push(heatingRate === 15 ? '' : mass / firstPoint.mass);
+      return row;
+    });
+    return { name: `生物质 ${heatingRate} K_min`, aoa: [headers, ...rows] };
+  });
+
+  const bytes = buildExcelBytes([{ name: '说明', aoa: [['仪器导出格式'], ['同一样品四炉']] }, ...dataSheets]);
+  const workbook = await inspectExcelWorkbook(bytes, '仪器原始导出.xlsx', { rateResolver: resolveSheetHeatingRate });
+  assert.equal(workbook.sheets.length, 5);
+  assert.equal(workbook.sheets[0].sheetName, '说明');
+  assert.equal(workbook.sheets[0].hasNumericData, false);
+  assert.equal(workbook.sheets[0].suggestedRate, null);
+  const dataSheetsInfo = workbook.sheets.filter(sheet => sheet.hasNumericData);
+  assert.deepEqual(dataSheetsInfo.map(sheet => sheet.suggestedRate), [5, 10, 15, 20]);
+  assert.ok(dataSheetsInfo.every(sheet => sheet.rateSource === 'sheet'));
+
+  const selectedNames = dataSheetsInfo.map(sheet => sheet.sheetName);
+  assert.deepEqual(selectedNames, dataSheets.map(sheet => sheet.name));
+  const originalRead = XLSX.read;
+  const loadedSheetNames = [];
+  let tables;
+  try {
+    XLSX.read = (input, options) => {
+      const parsed = originalRead(input, options);
+      loadedSheetNames.push(Object.keys(parsed.Sheets));
+      return parsed;
+    };
+    tables = await readExcelSheetsBatch(workbook.rawBytes, workbook.fileName, selectedNames);
+  } finally {
+    XLSX.read = originalRead;
+  }
+  assert.deepEqual(loadedSheetNames, [selectedNames]);
+  assert.deepEqual(tables.map(table => table.activeSheetName), selectedNames);
+  assert.deepEqual(tables.map(table => table.headers.length), [8, 7, 8, 8]);
+  assert.ok(tables[2].rows.slice(1).every(row => row[7] === ''));
+
+  const runs = tables.map((table, index) => {
+    assert.equal(table.rawBytes, workbook.rawBytes);
+    const startRow = table.suggestedDataStartRow;
+    const mapping = detectTgaColumns(table.headers, table.rows, startRow);
+    assert.equal(table.headers[mapping.tempColIndex], '样品温度');
+    assert.equal(table.headers[mapping.massColIndex], '未减的重量');
+    assert.equal(mapping.suggestedTempUnit, 'C');
+    assert.equal(mapping.suggestedMassType, 'mass_mg');
+    const points = extractPointsFromTable(table.rows, { startRow, ...mapping });
+    assert.equal(points.validCount, mock.runs[index].rawPoints.length);
+    return {
+      name: table.activeSheetName,
+      heatingRate: dataSheetsInfo[index].suggestedRate,
+      tempUnit: mapping.suggestedTempUnit,
+      massType: mapping.suggestedMassType,
+      rawPoints: points.rawPoints
+    };
+  });
+  const result = runFwoPipeline(runs, { alphaMin: 0.1, alphaMax: 0.9, alphaStep: 0.05 });
+  assert.equal(result.ok, true);
+  assert.equal(result.summary.validCount, 17);
+  assert.ok(Math.abs(result.summary.meanEa - 153.87) < 0.02);
 });
 
 console.log(`\nWEB 适配层验收完成：${passed} 项 PASS，${failed} 项 FAIL。`);

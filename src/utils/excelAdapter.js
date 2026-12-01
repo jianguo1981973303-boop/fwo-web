@@ -1,4 +1,4 @@
-import { parseTextTable } from './fileParser.js';
+import { guessHeatingRateFromFileName, parseTextTable } from './fileParser.js';
 
 function getXlsx() {
   if (typeof globalThis !== 'undefined' && globalThis.XLSX) {
@@ -34,14 +34,23 @@ async function toBytes(fileOrBytes) {
   throw new Error('无法读取 Excel 文件内容。');
 }
 
+function assertXlsxZip(bytes) {
+  if (bytes.length < 4 || bytes[0] !== 0x50 || bytes[1] !== 0x4b || bytes[2] !== 0x03 || bytes[3] !== 0x04) {
+    throw new Error('请在 Excel 中将文件另存为 .xlsx 工作簿后重新选择。');
+  }
+}
+
+function excelReadError(name, error) {
+  const detail = error && error.message;
+  return new Error(`无法读取 Excel 文件「${name}」。${detail || '请重新选择有效的 .xlsx 文件。'}`);
+}
+
 async function readExcelFileFromBrowser(fileOrBytes, fileName, sheetName) {
   const name = fileName || (fileOrBytes && fileOrBytes.name) || '未命名.xlsx';
   try {
     const XLSX = getXlsx();
     const bytes = await toBytes(fileOrBytes);
-    if (bytes.length < 4 || bytes[0] !== 0x50 || bytes[1] !== 0x4b || bytes[2] !== 0x03 || bytes[3] !== 0x04) {
-      throw new Error('请在 Excel 中将文件另存为 .xlsx 工作簿后重新选择。');
-    }
+    assertXlsxZip(bytes);
 
     const workbook = XLSX.read(bytes, { type: 'array', cellDates: true, cellText: false, nodim: true });
     const sheetNames = workbook.SheetNames || [];
@@ -58,8 +67,118 @@ async function readExcelFileFromBrowser(fileOrBytes, fileName, sheetName) {
       rawBytes: bytes
     };
   } catch (error) {
-    const detail = error && error.message;
-    throw new Error(`无法读取 Excel 文件「${name}」。${detail || '请重新选择有效的 .xlsx 文件。'}`);
+    throw excelReadError(name, error);
+  }
+}
+
+function buildWorkbookId(name, bytes) {
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < bytes.length; index++) {
+    hash = Math.imul(hash ^ bytes[index], 0x01000193);
+  }
+  return `${name}:${bytes.byteLength}:${(hash >>> 0).toString(16).padStart(8, '0')}`;
+}
+
+function isFiniteNumericCell(cell) {
+  const value = cell.trim();
+  const decimalNumber = /^[+-]?(?:\d+(?:\.\d*|,\d+)?|[.,]\d+)(?:e[+-]?\d+)?$/i;
+  return decimalNumber.test(value) && Number.isFinite(Number(value.replace(',', '.')));
+}
+
+function guessExcelHeatingRate(sheetName, fileName) {
+  const sheetRate = guessHeatingRateFromFileName(sheetName);
+  if (sheetRate !== null) return { rate: sheetRate, source: 'sheet' };
+
+  const fileRate = guessHeatingRateFromFileName(fileName);
+  return { rate: fileRate, source: fileRate === null ? null : 'file' };
+}
+
+export async function inspectExcelWorkbook(fileOrBytes, fileName, options = {}) {
+  const name = fileName || (fileOrBytes && fileOrBytes.name) || '未命名.xlsx';
+  try {
+    const { previewRows = 120 } = options;
+    if (!Number.isInteger(previewRows) || previewRows < 1) {
+      throw new Error('预览行数必须是正整数。');
+    }
+
+    const XLSX = getXlsx();
+    const bytes = await toBytes(fileOrBytes);
+    assertXlsxZip(bytes);
+
+    const workbook = XLSX.read(bytes, { type: 'array', sheetRows: previewRows, cellDates: true, cellText: false, nodim: true });
+    const sheetNames = workbook.SheetNames || [];
+    if (!sheetNames.length) throw new Error('文件中没有工作表。');
+
+    const sheets = Array.from(sheetNames, sheetName => {
+      const rows = readSheetRows(XLSX, workbook.Sheets[sheetName]);
+      const { headers, suggestedDataStartRow } = parseTextTable(rows, name);
+      const startIndex = Math.max(0, suggestedDataStartRow - 1);
+      const numericRowCount = rows.slice(startIndex).filter(row => row.filter(isFiniteNumericCell).length >= 2).length;
+      const hasNumericData = numericRowCount >= 5;
+      let suggestion;
+      if (hasNumericData) {
+        suggestion = typeof options.rateResolver === 'function'
+          ? options.rateResolver({ sheetName, fileName: name, rows, headers, startRow: suggestedDataStartRow })
+          : guessExcelHeatingRate(sheetName, name);
+      }
+
+      return {
+        sheetName,
+        hasNumericData,
+        previewRowCount: rows.length,
+        headers,
+        suggestedDataStartRow,
+        suggestedRate: suggestion?.rate ?? null,
+        rateSource: suggestion?.source ?? null
+      };
+    });
+
+    return { workbookId: buildWorkbookId(name, bytes), fileName: name, rawBytes: bytes, sheets };
+  } catch (error) {
+    throw excelReadError(name, error);
+  }
+}
+
+export async function readExcelSheetsBatch(rawBytes, fileName, sheetNames) {
+  const name = fileName || (rawBytes && rawBytes.name) || '未命名.xlsx';
+  try {
+    if (!Array.isArray(sheetNames) || !sheetNames.length) throw new Error('请至少选择一个工作表。');
+    const requestedSheetNames = [...sheetNames];
+    const uniqueSheetNames = [...new Set(requestedSheetNames)];
+    if (uniqueSheetNames.some(sheetName => typeof sheetName !== 'string')) {
+      throw new Error('工作表名称必须是字符串。');
+    }
+
+    const XLSX = getXlsx();
+    const bytes = await toBytes(rawBytes);
+    assertXlsxZip(bytes);
+
+    const workbook = XLSX.read(bytes, { type: 'array', sheets: uniqueSheetNames, cellDates: true, cellText: false, nodim: true });
+    const allSheetNames = workbook.SheetNames || [];
+    const worksheets = workbook.Sheets;
+    for (const sheetName of uniqueSheetNames) {
+      const sheet = worksheets?.[sheetName];
+      // SheetJS 将名为 __proto__ 的工作表存放在工作表集合的原型上。
+      const isLoaded = sheet && (
+        Object.prototype.hasOwnProperty.call(worksheets, sheetName) ||
+        (sheetName === '__proto__' && Object.getPrototypeOf(sheet) !== null)
+      );
+      if (!allSheetNames.includes(sheetName) || !isLoaded) {
+        throw new Error(`找不到工作表「${sheetName}」。`);
+      }
+    }
+
+    return requestedSheetNames.map(sheetName => {
+      const rows = readSheetRows(XLSX, worksheets[sheetName]);
+      return {
+        ...parseTextTable(rows, name),
+        sheetNames: allSheetNames,
+        activeSheetName: sheetName,
+        rawBytes: bytes
+      };
+    });
+  } catch (error) {
+    throw excelReadError(name, error);
   }
 }
 

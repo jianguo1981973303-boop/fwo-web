@@ -9,7 +9,10 @@
     "build": "vite build",
     "preview": "vite preview",
     "test:fwo": "node tests/verify_fwo.js",
-    "test:web": "node tests/verify_web.js"
+    "test:heuristics": "node tests/verify_heuristics.js",
+    "test:excel": "node tests/verify_multisheet_excel.js",
+    "test:web": "node tests/verify_web.js",
+    "test:all": "npm run test:fwo && npm run test:heuristics && npm run test:excel && npm run test:web"
   },
   "dependencies": {
     "vue": "^3.5.13"

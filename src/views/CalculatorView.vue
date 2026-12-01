@@ -159,7 +159,12 @@
             </div>
             <div class="calc-run-controls">
               <div class="field" style="flex: 1">
-                <label class="field-label">升温速率 β（K/min）</label>
+                <label class="field-label calc-rate-label">
+                  升温速率 β（K/min）
+                  <span :class="run.rateSource === 'estimated' || !run.rateSource ? 'badge-warn' : 'badge-ok'">
+                    {{ rateSourceLabels[run.rateSource] ?? '待填写' }}
+                  </span>
+                </label>
                 <input
                   v-model="run.rateText"
                   class="input tabular"
@@ -167,6 +172,7 @@
                   inputmode="decimal"
                   placeholder="输入升温速率"
                   :disabled="importing"
+                  @input="onRateEdited(run)"
                 />
               </div>
               <button
@@ -473,7 +479,7 @@
       </div>
 
       <div class="calc-nav-footer">
-        <button type="button" class="btn-secondary" @click="step = 1">上一步：导入数据</button>
+        <button type="button" class="btn-secondary" :disabled="sheetLoading" @click="step = 1">上一步：导入数据</button>
         <button
           type="button"
           class="btn-primary"
@@ -723,24 +729,37 @@
         </div>
       </template>
     </template>
+    <ExcelSheetPicker
+      :visible="pickerWorkbooks.length > 0"
+      :workbooks="pickerWorkbooks"
+      :existing-run-count="runs.length"
+      :existing-keys="existingSheetKeys"
+      :loading="pickerLoading"
+      @close="closeSheetPicker"
+      @confirm="confirmSheetPicker"
+    />
   </div>
 </template>
 
 <script setup>
 import { computed, onMounted, reactive, ref, watch } from 'vue';
+import ExcelSheetPicker from '../components/ExcelSheetPicker.vue';
 import { processCurveConversion } from '../core/conversion.js';
 import { generateAlphaList } from '../core/interpolation.js';
 import { runFwoPipeline } from '../core/pipeline.js';
 import { getMockExperiment } from '../core/mockData.js';
-import {
-  extractPointsFromTable,
-  guessHeatingRateFromFileName,
-  readTextFileFromBrowser
-} from '../utils/fileParser.js';
-import { readExcelFileFromBrowser } from '../utils/excelAdapter.js';
+import { extractPointsFromTable, readTextFileFromBrowser } from '../utils/fileParser.js';
+import { inspectExcelWorkbook, readExcelSheetsBatch } from '../utils/excelAdapter.js';
+import { detectTgaColumns, resolveSheetHeatingRate } from '../utils/tgaHeuristics.js';
 import { appStore, navigateTab, showModal, showToast } from '../state/appStore.js';
 
 const stepLabels = ['导入数据', '数据体检', '参数设置', '开始计算'];
+const rateSourceLabels = {
+  sheet: 'Sheet名',
+  file: '文件名',
+  estimated: '自动估算',
+  manual: '手动'
+};
 const PREVIEW_PAGE_SIZE = 15;
 const TEMP_PAGE_SIZE = 30;
 const DECIMAL = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i;
@@ -768,28 +787,66 @@ function defaultTitle(date = new Date()) {
   return `FWO实验_${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}`;
 }
 
-function findColumn(headers, pattern) {
-  const first = headers.findIndex(h => pattern.test(h));
-  if (first < 0) return -1;
-  return headers.slice(first + 1).some(h => pattern.test(h)) ? -1 : first;
+function initTableMapping(table) {
+  const { headers, rows, suggestedDataStartRow } = table;
+  const { tempColIndex, massColIndex, suggestedTempUnit, suggestedMassType } =
+    detectTgaColumns(headers, rows, suggestedDataStartRow);
+  return {
+    columnCount: rows.reduce((max, row) => Math.max(max, row.length), headers.length),
+    mapping: { startRow: asText(suggestedDataStartRow), tempColIndex, massColIndex },
+    suggestedTempUnit,
+    suggestedMassType
+  };
 }
 
-function initTableMapping(table) {
-  const width = table.rows.reduce((max, r) => Math.max(max, r.length), table.headers.length);
-  let tempColIndex = findColumn(table.headers, /温度|\btemp(?:erature)?\b|^t\s*[([]/i);
-  let massColIndex = findColumn(table.headers, /质量|重量|失重|\b(?:mass|weight|tg)\b/i);
-  if (width === 2) {
-    if (tempColIndex < 0) tempColIndex = massColIndex === 0 ? 1 : 0;
-    if (massColIndex < 0) massColIndex = tempColIndex === 0 ? 1 : 0;
-  }
+function excelSourceKey(workbookId, sheetName) {
+  return `${workbookId}::${sheetName}`;
+}
+
+function excelRunName(table, workbookFirst) {
+  const { fileName, activeSheetName, sheetNames } = table;
+  if (sheetNames.length === 1) return fileName;
+  return workbookFirst ? `${fileName} · ${activeSheetName}` : `${activeSheetName}（${fileName}）`;
+}
+
+function createFileRun(table, { rateText, rateSource, workbookId = null, workbookFirst = false }) {
+  const { columnCount, mapping, suggestedTempUnit, suggestedMassType } = initTableMapping(table);
+  const name = workbookId ? excelRunName(table, workbookFirst) : table.fileName;
+  const sheetName = table.activeSheetName;
+
   return {
-    columnCount: width,
-    mapping: {
-      startRow: asText(table.suggestedDataStartRow),
-      tempColIndex,
-      massColIndex
-    }
+    key: `run-${nextRunKey++}`,
+    name,
+    rateText: asText(rateText),
+    rateSource,
+    input: {
+      id: `file-${Date.now()}-${nextRunKey}`,
+      name,
+      tempUnit: suggestedTempUnit,
+      massType: suggestedMassType,
+      rawPoints: [],
+      isSimulated: false
+    },
+    workbookId,
+    workbookFirst,
+    sheetName,
+    sourceKey: workbookId ? excelSourceKey(workbookId, sheetName) : null,
+    table,
+    rawBytes: table.rawBytes ?? null,
+    columnCount,
+    mapping,
+    manualSkipped: 0
   };
+}
+
+function resolveTableRate(table) {
+  return resolveSheetHeatingRate({
+    sheetName: table.activeSheetName,
+    fileName: table.fileName,
+    rows: table.rows,
+    headers: table.headers,
+    startRow: table.suggestedDataStartRow
+  });
 }
 
 function parseManualPoints(text) {
@@ -874,6 +931,8 @@ const runs = ref([]);
 const selectedKey = ref('');
 const dragOver = ref(false);
 const importing = ref(false);
+const pickerLoading = ref(false);
+const pickerWorkbooks = ref([]);
 const sheetLoading = ref(false);
 const calculating = ref(false);
 const manualOpen = ref(false);
@@ -908,8 +967,9 @@ const form = reactive({
   r2WarningThreshold: '0.95'
 });
 
-const busy = computed(() => importing.value || sheetLoading.value || calculating.value);
+const busy = computed(() => importing.value || pickerLoading.value || sheetLoading.value || calculating.value);
 const isSimulated = computed(() => runs.value.some(r => r.input.isSimulated === true));
+const existingSheetKeys = computed(() => runs.value.map(run => run.sourceKey).filter(Boolean));
 
 function runRowCount(run) {
   return run.table ? run.table.totalRows : (run.input.rawPoints ? run.input.rawPoints.length : 0);
@@ -1086,6 +1146,7 @@ function resetDraft({ meta = {}, draftRuns = [], config = {}, startNotice = '' }
     key: `run-${nextRunKey++}`,
     name: run.name || `炉次 ${run.heatingRate || ''}`,
     rateText: run.heatingRate != null ? String(run.heatingRate) : '',
+    rateSource: run.rateSource ?? (run.heatingRate == null ? null : 'manual'),
     input: {
       id: run.id || null,
       name: run.name || '',
@@ -1124,70 +1185,115 @@ function resetDraft({ meta = {}, draftRuns = [], config = {}, startNotice = '' }
 }
 
 function triggerFilePicker() {
-  if (importing.value || !fileInput.value) return;
+  if (importing.value || pickerWorkbooks.value.length || !fileInput.value) return;
   fileInput.value.value = '';
   fileInput.value.click();
 }
 
+function addImportedRuns(entries, replace = false) {
+  if (!entries.length) return;
+  if (replace) {
+    runs.value = entries;
+    selectedKey.value = entries[0].key;
+  } else {
+    runs.value.push(...entries);
+    if (!selectedKey.value) selectedKey.value = runs.value[0].key;
+  }
+  completed.value = null;
+}
+
 async function handleFiles(fileList) {
   const files = Array.from(fileList || []);
-  if (!files.length || importing.value) return;
+  if (!files.length || importing.value || pickerWorkbooks.value.length) return;
   importing.value = true;
   importErrors.value = [];
   notice.value = '';
-  let added = 0;
+  const entries = [];
+  const workbooks = new Map();
   let gbkCount = 0;
 
   try {
     for (const file of files) {
       const ext = file.name.split('.').pop().toLowerCase();
       try {
-        let table;
-        let rawBytes = null;
         if (ext === 'xlsx') {
-          table = await readExcelFileFromBrowser(file, file.name);
-          rawBytes = table.rawBytes;
+          const inspected = await inspectExcelWorkbook(file, file.name, { rateResolver: resolveSheetHeatingRate });
+          const { sheets, workbookId, rawBytes, fileName } = inspected;
+          if (sheets.length > 1) {
+            workbooks.set(workbookId, inspected);
+          } else {
+            const [onlySheet] = sheets;
+            const [table] = await readExcelSheetsBatch(rawBytes, fileName, [onlySheet.sheetName]);
+            const { rate, source } = onlySheet.suggestedRate == null
+              ? resolveTableRate(table)
+              : { rate: onlySheet.suggestedRate, source: onlySheet.rateSource };
+            entries.push(createFileRun(table, { workbookId, rateText: rate, rateSource: source }));
+          }
         } else if (ext === 'csv' || ext === 'txt') {
-          table = await readTextFileFromBrowser(file, file.name);
+          const table = await readTextFileFromBrowser(file, file.name);
+          const { rate, source } = resolveTableRate(table);
+          entries.push(createFileRun(table, { rateText: rate, rateSource: source }));
           if (table.detectedEncoding === 'GB18030') gbkCount += 1;
         } else {
           throw new Error(`「${file.name}」不受支持，请选择 CSV、TXT 或 XLSX 文件。`);
         }
-
-        const guessed = guessHeatingRateFromFileName(file.name);
-        const { columnCount, mapping } = initTableMapping(table);
-        const entry = {
-          key: `run-${nextRunKey++}`,
-          name: file.name,
-          rateText: guessed != null ? String(guessed) : '',
-          input: {
-            id: `file-${Date.now()}-${nextRunKey}`,
-            name: file.name,
-            tempUnit: 'C',
-            massType: 'mass_mg',
-            rawPoints: [],
-            isSimulated: false
-          },
-          table,
-          rawBytes,
-          columnCount,
-          mapping,
-          manualSkipped: 0
-        };
-        runs.value.push(entry);
-        added += 1;
       } catch (err) {
         importErrors.value.push(err && err.message ? err.message : `导入「${file.name}」失败。`);
       }
     }
-    if (added > 0) {
-      completed.value = null;
-      if (!selectedKey.value && runs.value[0]) selectedKey.value = runs.value[0].key;
+    if (entries.length) {
+      addImportedRuns(entries);
       const gbkText = gbkCount ? `（其中 ${gbkCount} 个文件已自动按 GBK/GB18030 解码）` : '';
-      notice.value = `已导入 ${added} 个文件${gbkText}，请核对各炉升温速率 β。`;
+      notice.value = `已导入 ${entries.length} 个文件${gbkText}，请核对各炉升温速率 β。`;
     }
+    pickerWorkbooks.value = [...workbooks.values()];
   } finally {
     importing.value = false;
+  }
+}
+
+function closeSheetPicker() {
+  if (!pickerLoading.value) pickerWorkbooks.value = [];
+}
+
+async function confirmSheetPicker({ mode, selections }) {
+  if (pickerLoading.value || !selections.length) return;
+  pickerLoading.value = true;
+
+  try {
+    const seen = new Set(mode === 'append' ? existingSheetKeys.value : []);
+    const batches = new Map();
+    let skippedDuplicates = 0;
+    for (const selection of selections) {
+      const { workbookId, sheetName } = selection;
+      const key = excelSourceKey(workbookId, sheetName);
+      if (seen.has(key)) {
+        skippedDuplicates += 1;
+        continue;
+      }
+      seen.add(key);
+      if (!batches.has(workbookId)) batches.set(workbookId, []);
+      batches.get(workbookId).push(selection);
+    }
+
+    const entries = [];
+    for (const [workbookId, batch] of batches) {
+      const workbook = pickerWorkbooks.value.find(wb => wb.workbookId === workbookId);
+      const tables = await readExcelSheetsBatch(workbook.rawBytes, workbook.fileName, batch.map(item => item.sheetName));
+      tables.forEach((table, index) => {
+        const { rateText, rateSource } = batch[index];
+        entries.push(createFileRun(table, { workbookId, workbookFirst: batches.size > 1, rateText, rateSource }));
+      });
+    }
+
+    addImportedRuns(entries, mode === 'replace');
+    const duplicateText = skippedDuplicates ? `（已自动跳过 ${skippedDuplicates} 项同工作簿重复工作表）` : '';
+    notice.value = `已导入 ${entries.length} 组升温曲线${duplicateText}，请核对升温速率 β。`;
+  } catch (err) {
+    importErrors.value.push(err?.message || '导入所选工作表失败。');
+  } finally {
+    pickerLoading.value = false;
+    closeSheetPicker();
   }
 }
 
@@ -1200,6 +1306,11 @@ function onDropFiles(event) {
   if (event.dataTransfer && event.dataTransfer.files) {
     handleFiles(event.dataTransfer.files);
   }
+}
+
+function onRateEdited(run) {
+  run.rateSource = 'manual';
+  completed.value = null;
 }
 
 function addManualRun() {
@@ -1218,6 +1329,7 @@ function addManualRun() {
     key: `run-${nextRunKey++}`,
     name: `手动录入 ${rate} K/min`,
     rateText: String(rate),
+    rateSource: 'manual',
     input: {
       id: `manual-${Date.now()}-${nextRunKey}`,
       name: `手动录入 ${rate} K/min`,
@@ -1270,14 +1382,18 @@ async function onSheetChange(sheetName) {
   sheetLoading.value = true;
   sheetError.value = '';
   try {
-    const table = await readExcelFileFromBrowser(run.rawBytes, run.name, sheetName);
-    const { columnCount, mapping } = initTableMapping(table);
+    const [table] = await readExcelSheetsBatch(run.rawBytes, run.table.fileName, [sheetName]);
+    const { columnCount, mapping, suggestedTempUnit, suggestedMassType } = initTableMapping(table);
     run.table = table;
     run.columnCount = columnCount;
     run.mapping = mapping;
-    previewPage.value = 0;
-    completed.value = null;
-    inspectTick.value += 1;
+    run.sheetName = sheetName;
+    run.sourceKey = excelSourceKey(run.workbookId, sheetName);
+    run.name = excelRunName(table, run.workbookFirst);
+    run.input.name = run.name;
+    run.input.tempUnit = suggestedTempUnit;
+    run.input.massType = suggestedMassType;
+    onMappingEdited();
   } catch (err) {
     sheetError.value = (err && err.message) || '切换工作表失败。';
   } finally {
@@ -1303,19 +1419,37 @@ function onUnitChange(field, val) {
   onMappingEdited();
 }
 
+function findTargetColumn(source, target, sourceIndex) {
+  if (sourceIndex < 0) return null;
+  const header = source.table.headers[sourceIndex];
+  const match = header ? target.table.headers.indexOf(header) : -1;
+  if (match >= 0) return match;
+  return sourceIndex < target.columnCount ? sourceIndex : null;
+}
+
 function applyMappingToAll() {
   const source = activeRun.value;
   if (!source) return;
   for (const run of runs.value) {
     if (run === source) continue;
-    run.input.tempUnit = source.input.tempUnit;
-    run.input.massType = source.input.massType;
-    if (source.mapping && run.table) {
-      run.mapping = { ...source.mapping };
+    if (!source.mapping || !run.table) {
+      run.input.tempUnit = source.input.tempUnit;
+      run.input.massType = source.input.massType;
+      continue;
     }
+
+    const tempColIndex = findTargetColumn(source, run, source.mapping.tempColIndex);
+    const massColIndex = findTargetColumn(source, run, source.mapping.massColIndex);
+    run.mapping.startRow = source.mapping.startRow;
+    const targetTemp = tempColIndex ?? run.mapping.tempColIndex;
+    const targetMass = massColIndex ?? run.mapping.massColIndex;
+    if (targetTemp >= 0 && targetTemp === targetMass) continue;
+    run.mapping.tempColIndex = targetTemp;
+    run.mapping.massColIndex = targetMass;
+    if (tempColIndex !== null) run.input.tempUnit = source.input.tempUnit;
+    if (massColIndex !== null) run.input.massType = source.input.massType;
   }
-  completed.value = null;
-  inspectTick.value += 1;
+  onMappingEdited();
   showToast('已将当前配置应用到全部炉次', 'success');
 }
 
@@ -1600,6 +1734,13 @@ watch(() => appStore.pendingAction, () => {
   align-items: flex-end;
   gap: 10px;
   margin-top: 8px;
+}
+
+.calc-rate-label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
 }
 
 .calc-run-tabs {
