@@ -1,0 +1,280 @@
+const PREVIEW_ROWS = 50;
+const DELIMITERS = [',', '\t', ';', '  ', ' '];
+const DECIMAL_NUMBER = /^[+-]?(?:\d+(?:\.\d*|,\d+)?|[.,]\d+)(?:e[+-]?\d+)?$/i;
+const METADATA_LABEL = /^(?:#|(?:sample(?:\s+(?:name|id))?|instrument(?:\s+(?:name|model))?|operator|material|method|date|file(?:\s+name)?|comment|heating\s*rate|样品(?:名(?:称)?|编号)?|仪器(?:名称|型号)?|操作人(?:员)?|实验日期|实验名称|文件名|升温速率|备注)\s*(?:$|[:：=]))/i;
+const TEMPERATURE_LABEL = /温度|(?:^|[^a-z])temp(?:erature)?(?=$|[^a-z])|^t\s*[(\[/°℃]/i;
+const MASS_LABEL = /质量|重量|失重|(?:^|[^a-z])(?:mass|weight|tga?)(?=$|[^a-z])/i;
+const COMMON_HEATING_RATES = new Set([1, 2, 2.5, 3, 4, 5, 7.5, 8, 10, 12.5, 15, 20, 25, 30, 40, 50]);
+
+function toFiniteNumber(value) {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!DECIMAL_NUMBER.test(trimmed)) return null;
+  const number = Number(trimmed.replace(',', '.'));
+  return Number.isFinite(number) ? number : null;
+}
+
+function countNumbers(row) {
+  return row.filter(cell => toFiniteNumber(cell) !== null).length;
+}
+
+function isMetadata(row) {
+  const firstCell = row.find(cell => cell.trim() !== '');
+  return firstCell !== undefined && METADATA_LABEL.test(firstCell.trim());
+}
+
+function readRows(text, delimiter, limit = Infinity) {
+  const rows = [];
+  const spaceDelimited = delimiter[0] === ' ';
+  let row = [];
+  let field = '';
+  let quotedField = false;
+  let inQuotes = false;
+
+  function endField() {
+    row.push(quotedField ? field : field.trim());
+    field = '';
+    quotedField = false;
+  }
+
+  function endRow() {
+    if (!spaceDelimited || row.length === 0 || quotedField || field.trim()) endField();
+    rows.push(row);
+    row = [];
+  }
+
+  for (let i = 0; i < text.length && rows.length < limit; i++) {
+    const char = text[i];
+    if (inQuotes) {
+      if (char !== '"') {
+        field += char;
+      } else if (text[i + 1] === '"') {
+        field += '"';
+        i++;
+      } else {
+        inQuotes = false;
+      }
+    } else if (text.startsWith(delimiter, i)) {
+      if (!spaceDelimited || row.length || quotedField || field.trim()) endField();
+      if (spaceDelimited) {
+        while (text[i + 1] === ' ') i++;
+      }
+    } else if (char === '\r' || char === '\n') {
+      endRow();
+      if (char === '\r' && text[i + 1] === '\n') i++;
+    } else if (char === '"' && !quotedField && !field.trim()) {
+      field = '';
+      quotedField = true;
+      inQuotes = true;
+    } else if (!quotedField || (char !== ' ' && char !== '\t')) {
+      field += char;
+    }
+  }
+
+  if (rows.length < limit && (row.length || field || quotedField)) endRow();
+  return rows;
+}
+
+function guessDelimiter(text) {
+  let bestDelimiter = ',';
+  let bestDataScore = -1;
+  let bestWidthCount = 0;
+
+  for (const delimiter of DELIMITERS) {
+    const widths = new Map();
+    let dataScore = 0;
+    let widthCount = 0;
+    for (const row of readRows(text, delimiter, PREVIEW_ROWS)) {
+      if (row.length < 2) continue;
+      const numbers = isMetadata(row) ? 0 : countNumbers(row);
+      if (numbers >= 2) dataScore += numbers / row.length;
+      const count = (widths.get(row.length) || 0) + 1;
+      widths.set(row.length, count);
+      widthCount = Math.max(widthCount, count);
+    }
+    if (dataScore > bestDataScore || (dataScore === bestDataScore && widthCount > bestWidthCount)) {
+      bestDelimiter = delimiter;
+      bestDataScore = dataScore;
+      bestWidthCount = widthCount;
+    }
+  }
+
+  return bestDelimiter;
+}
+
+function suggestLayout(rows) {
+  const preview = rows.slice(0, PREVIEW_ROWS);
+  const numbers = preview.map(row => isMetadata(row) ? 0 : countNumbers(row));
+  const isHeader = (row, index) => numbers[index] === 0 && !isMetadata(row) &&
+    row.filter(cell => cell.trim()).length >= 2;
+  let headerIndex = preview.findIndex(row => {
+    const temperatureCol = row.findIndex(cell => TEMPERATURE_LABEL.test(cell.trim()));
+    return temperatureCol >= 0 && countNumbers(row) === 0 &&
+      row.some((cell, index) => index !== temperatureCol && MASS_LABEL.test(cell));
+  });
+  const dataIndex = numbers.findIndex((count, index) => index > headerIndex && count >= 2);
+
+  if (headerIndex === -1) {
+    if (dataIndex === -1) {
+      headerIndex = preview.findIndex(isHeader);
+    } else {
+      const width = preview[dataIndex].length;
+      for (let i = dataIndex - 1; i >= 0; i--) {
+        if (preview[i].length === width && isHeader(preview[i], i)) {
+          headerIndex = i;
+          break;
+        }
+      }
+    }
+  }
+
+  const header = preview[headerIndex] || [];
+  const dataRows = preview.slice(Math.max(dataIndex, 0));
+  const width = dataRows.reduce((max, row, index) => {
+    return dataIndex === -1 || numbers[dataIndex + index] >= 2 ? Math.max(max, row.length) : max;
+  }, header.length);
+
+  return {
+    suggestedHeaderRow: headerIndex + 1,
+    suggestedDataStartRow: dataIndex === -1 ? headerIndex + 2 : dataIndex + 1,
+    headers: Array.from({ length: width }, (_, index) => (header[index] || '').trim() || `第${index + 1}列`)
+  };
+}
+
+/**
+ * 自动识别 UTF-8 / UTF-16 / GB18030(GBK) 字节流，兼容国内热重仪器导出的 GBK CSV/TXT。
+ */
+function decodeTextBytes(input) {
+  const bytes = input instanceof Uint8Array ? input : new Uint8Array(input || 0);
+  if (bytes.length === 0) {
+    return { text: '', encoding: 'UTF-8', encodingNotice: null };
+  }
+
+  // 检查 BOM
+  if (bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
+    return {
+      text: new TextDecoder('utf-8').decode(bytes.subarray(3)),
+      encoding: 'UTF-8',
+      encodingNotice: null
+    };
+  }
+  if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) {
+    return {
+      text: new TextDecoder('utf-16le').decode(bytes.subarray(2)),
+      encoding: 'UTF-16LE',
+      encodingNotice: '检测到 UTF-16LE 编码，已自动解码。'
+    };
+  }
+  if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
+    return {
+      text: new TextDecoder('utf-16be').decode(bytes.subarray(2)),
+      encoding: 'UTF-16BE',
+      encodingNotice: '检测到 UTF-16BE 编码，已自动解码。'
+    };
+  }
+
+  // 先严格按 UTF-8 解码
+  try {
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    return { text, encoding: 'UTF-8', encodingNotice: null };
+  } catch (error) {
+    // 非 UTF-8 时自动回退到 GB18030（兼容 GBK / GB2312）
+    try {
+      const text = new TextDecoder('gb18030', { fatal: false }).decode(bytes);
+      return {
+        text,
+        encoding: 'GB18030',
+        encodingNotice: '检测到非 UTF-8 文件，已自动按 GB18030 (GBK) 编码读取。'
+      };
+    } catch (fallbackError) {
+      const text = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+      return { text, encoding: 'UTF-8', encodingNotice: null };
+    }
+  }
+}
+
+function parseTextTable(text, fileName = '', extra = {}) {
+  const fromExcel = Array.isArray(text);
+  const content = fromExcel ? '' : String(text == null ? '' : text).replace(/^\uFEFF/, '');
+  const rows = fromExcel ? text : readRows(content, guessDelimiter(content));
+
+  return {
+    fileName,
+    fileType: fromExcel ? 'xlsx' : (/\.csv$/i.test(fileName) ? 'csv' : 'txt'),
+    sheetNames: [],
+    activeSheetName: '',
+    rows,
+    totalRows: rows.length,
+    ...suggestLayout(rows),
+    detectedEncoding: extra.encoding || (fromExcel ? 'XLSX' : 'UTF-8'),
+    encodingNotice: extra.encodingNotice || null,
+    encodingWarning: content.includes('\uFFFD')
+      ? '文件中仍存在无法识别的乱码字符。建议用 Excel 另存为 UTF-8 CSV 或直接导入 .xlsx 文件。'
+      : null
+  };
+}
+
+async function readTextFileFromBrowser(fileOrBytes, fileName) {
+  const name = fileName || (fileOrBytes && fileOrBytes.name) || '未命名.csv';
+  try {
+    let buffer;
+    if (fileOrBytes instanceof ArrayBuffer) {
+      buffer = fileOrBytes;
+    } else if (ArrayBuffer.isView(fileOrBytes)) {
+      buffer = fileOrBytes.buffer.slice(fileOrBytes.byteOffset, fileOrBytes.byteOffset + fileOrBytes.byteLength);
+    } else if (fileOrBytes && typeof fileOrBytes.arrayBuffer === 'function') {
+      buffer = await fileOrBytes.arrayBuffer();
+    } else {
+      throw new Error('文件对象不可读取。');
+    }
+    const decoded = decodeTextBytes(new Uint8Array(buffer));
+    return parseTextTable(decoded.text, name, decoded);
+  } catch (error) {
+    const detail = error && error.message;
+    throw new Error(`无法读取「${name}」。${detail || '请重新选择有效的 CSV 或 TXT 文件。'}`);
+  }
+}
+
+function extractPointsFromTable(rows, { startRow = 1, tempColIndex = 0, massColIndex = 1 } = {}) {
+  const rawPoints = [];
+  const skippedSamples = [];
+  let skippedCount = 0;
+  const rowNumber = Number(startRow);
+  const startIndex = Number.isInteger(rowNumber) && rowNumber > 0 ? rowNumber - 1 : 0;
+
+  for (let i = startIndex; i < rows.length; i++) {
+    const row = rows[i] || [];
+    const temp = toFiniteNumber(row[tempColIndex]);
+    const mass = toFiniteNumber(row[massColIndex]);
+    if (temp === null || mass === null) {
+      skippedCount++;
+      if (skippedSamples.length < 5) skippedSamples.push(`第 ${i + 1} 行`);
+    } else {
+      rawPoints.push({ temp, mass });
+    }
+  }
+
+  return { rawPoints, validCount: rawPoints.length, skippedCount, skippedSamples };
+}
+
+function guessHeatingRateFromFileName(fileName) {
+  const name = String(fileName || '').split(/[\\/]/).pop().replace(/\.(?:csv|txt|xlsx)$/i, '');
+  const withUnit = name.match(/(?:^|[^\d.,])(\d+(?:[.,]\d+)?)\s*(?:k|°\s*c|℃)\s*[_ -]?\s*(?:min(?=$|[^a-z])|分钟)/i);
+  if (withUnit) {
+    const rate = toFiniteNumber(withUnit[1]);
+    return rate > 0 ? rate : null;
+  }
+
+  const suffix = name.match(/(?:^|[_ -])(\d+(?:[.,]\d+)?)$/);
+  const rate = suffix ? toFiniteNumber(suffix[1]) : null;
+  return COMMON_HEATING_RATES.has(rate) ? rate : null;
+}
+
+export {
+  decodeTextBytes,
+  parseTextTable,
+  readTextFileFromBrowser,
+  extractPointsFromTable,
+  guessHeatingRateFromFileName
+};

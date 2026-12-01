@@ -1,0 +1,21 @@
+{
+  "name": "tga-fwo-web",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "热重分析 (TGA) FWO 等转化率表观活化能本地计算科研工作台（Web 版）",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "test:fwo": "node tests/verify_fwo.js",
+    "test:web": "node tests/verify_web.js"
+  },
+  "dependencies": {
+    "vue": "^3.5.13"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-vue": "^5.2.1",
+    "vite": "^6.0.7"
+  }
+}

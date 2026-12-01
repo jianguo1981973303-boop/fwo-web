@@ -1,0 +1,1746 @@
+<template>
+  <div class="stack calc-view">
+    <div v-if="isSimulated" class="sim-banner">
+      当前为模拟演示数据，非真实实验结果
+    </div>
+
+    <!-- 4 步进度条 -->
+    <nav class="calc-progress" aria-label="计算向导步骤">
+      <button
+        v-for="(label, idx) in stepLabels"
+        :key="label"
+        type="button"
+        class="calc-step"
+        :class="{
+          'is-done': step > idx + 1,
+          'is-current': step === idx + 1
+        }"
+        :disabled="idx + 1 >= step || busy"
+        @click="goBackToStep(idx + 1)"
+      >
+        <span class="calc-step-num">{{ idx + 1 }}</span>
+        <span class="calc-step-label">{{ label }}</span>
+      </button>
+    </nav>
+
+    <!-- 第 1 步：导入炉次数据 -->
+    <template v-if="step === 1">
+      <div class="calc-step1-grid">
+        <section class="card stack">
+          <div>
+            <h2 class="card-title">导入炉次数据</h2>
+            <p class="muted" style="margin: 4px 0 0">
+              支持 CSV、TXT、XLSX，可一次选择或拖入多个文件；自动识别 UTF-8 与 GBK/GB18030 编码。
+            </p>
+          </div>
+
+          <div v-if="notice" class="alert-box alert-info">{{ notice }}</div>
+
+          <div
+            class="dropzone"
+            :class="{ 'is-dragover': dragOver }"
+            @dragover.prevent="dragOver = true"
+            @dragleave.prevent="dragOver = false"
+            @drop.prevent="onDropFiles"
+            @click="triggerFilePicker"
+          >
+            <div class="dropzone-icon" aria-hidden="true">↑</div>
+            <div class="dropzone-title">
+              {{ importing ? '正在解析文件…' : '点击选择文件，或将 CSV / TXT / XLSX 拖到这里' }}
+            </div>
+            <div class="muted">支持多选不同升温速率的热重文件（所有解析均在本地浏览器完成）</div>
+            <input
+              ref="fileInput"
+              type="file"
+              multiple
+              accept=".csv,.txt,.xlsx"
+              style="display: none"
+              @change="onFilesPicked"
+            />
+          </div>
+
+          <div class="calc-import-btns">
+            <button type="button" class="btn-secondary" :disabled="importing" @click="manualOpen = !manualOpen">
+              {{ manualOpen ? '收起手动录入' : '手动录入一炉' }}
+            </button>
+            <button type="button" class="btn-demo" :disabled="importing" @click="loadMock">
+              一键载入模拟演示数据
+            </button>
+          </div>
+
+          <div v-if="importErrors.length" class="alert-box alert-error">
+            <div v-for="(err, idx) in importErrors" :key="idx">{{ err }}</div>
+          </div>
+
+          <!-- 手动录入面板 -->
+          <div v-if="manualOpen" class="manual-box stack-sm">
+            <h3 class="manual-title">手动录入一炉</h3>
+            <div class="calc-form-row">
+              <div class="field">
+                <label class="field-label">升温速率 β（K/min）</label>
+                <input
+                  v-model="manual.rate"
+                  class="input"
+                  type="text"
+                  inputmode="decimal"
+                  placeholder="例如 10"
+                  :disabled="importing"
+                />
+              </div>
+              <div class="field">
+                <label class="field-label">温度单位</label>
+                <div class="radio-row">
+                  <label class="radio-item">
+                    <input v-model="manual.tempUnit" type="radio" value="C" :disabled="importing" />
+                    摄氏度 ℃
+                  </label>
+                  <label class="radio-item">
+                    <input v-model="manual.tempUnit" type="radio" value="K" :disabled="importing" />
+                    开尔文 K
+                  </label>
+                </div>
+              </div>
+              <div class="field">
+                <label class="field-label">质量类型</label>
+                <div class="radio-row">
+                  <label class="radio-item">
+                    <input v-model="manual.massType" type="radio" value="mass_mg" :disabled="importing" />
+                    质量 mg
+                  </label>
+                  <label class="radio-item">
+                    <input v-model="manual.massType" type="radio" value="tg_percent" :disabled="importing" />
+                    TG%
+                  </label>
+                  <label class="radio-item">
+                    <input v-model="manual.massType" type="radio" value="loss_percent" :disabled="importing" />
+                    失重率 %
+                  </label>
+                </div>
+              </div>
+            </div>
+
+            <div class="field">
+              <label class="field-label">温度与质量数据</label>
+              <span class="muted">每行填一对数字（温度,质量），支持逗号、分号、制表符或空格分隔，至少 5 个有效点。</span>
+              <textarea
+                v-model="manual.text"
+                class="textarea"
+                placeholder="例如：&#10;350,10.00&#10;370,8.40&#10;390,6.80&#10;410,5.20&#10;450,2.00"
+                :disabled="importing"
+              ></textarea>
+            </div>
+            <div v-if="manualError" class="alert-box alert-error">{{ manualError }}</div>
+            <button type="button" class="btn-primary" :disabled="importing" @click="addManualRun">
+              添加此炉次
+            </button>
+          </div>
+        </section>
+
+        <section class="card stack">
+          <div class="row-between">
+            <h2 class="card-title">已添加炉次</h2>
+            <span class="badge-ok tabular">{{ runs.length }} 炉</span>
+          </div>
+
+          <div v-if="!runs.length" class="muted" style="padding: 18px 0">
+            暂未添加数据。请至少导入或录入 3 组不同升温速率的曲线，或点左侧「一键载入模拟演示数据」体验。
+          </div>
+
+          <div v-for="run in runs" :key="run.key" class="calc-run-item">
+            <div class="row-between">
+              <div class="calc-run-name">
+                {{ run.name }}
+                <span v-if="run.input.isSimulated" class="badge-sim">模拟</span>
+                <span v-if="run.table && run.table.detectedEncoding === 'GB18030'" class="badge-ok">
+                  GBK 自动解码
+                </span>
+              </div>
+              <span class="muted tabular">{{ runRowCount(run) }} 行</span>
+            </div>
+            <div class="calc-run-controls">
+              <div class="field" style="flex: 1">
+                <label class="field-label">升温速率 β（K/min）</label>
+                <input
+                  v-model="run.rateText"
+                  class="input tabular"
+                  type="text"
+                  inputmode="decimal"
+                  placeholder="输入升温速率"
+                  :disabled="importing"
+                />
+              </div>
+              <button
+                type="button"
+                class="btn-danger"
+                :disabled="importing"
+                @click="removeRun(run.key)"
+              >
+                删除
+              </button>
+            </div>
+          </div>
+
+          <div v-if="rateErrors.length" class="alert-box alert-error">
+            <div v-for="(err, idx) in rateErrors" :key="idx">{{ err }}</div>
+          </div>
+
+          <button
+            type="button"
+            class="btn-primary btn-block"
+            :disabled="importing || rateErrors.length > 0"
+            @click="nextStep"
+          >
+            下一步：检查数据
+          </button>
+        </section>
+      </div>
+    </template>
+
+    <!-- 第 2 步：数据体检与列映射 -->
+    <template v-else-if="step === 2">
+      <div class="calc-run-tabs">
+        <button
+          v-for="tab in runTabs"
+          :key="tab.key"
+          type="button"
+          class="calc-tab"
+          :class="{ 'is-active': selectedKey === tab.key }"
+          :disabled="sheetLoading"
+          @click="selectRun(tab.key)"
+        >
+          <span class="tabular">{{ tab.rate }} K/min</span>
+          <span v-if="tab.hasError" class="calc-tab-err">有错误</span>
+        </button>
+      </div>
+
+      <div v-if="activeCheck" class="calc-step2-grid">
+        <section class="card stack">
+          <div>
+            <h2 class="card-title">{{ activeCheck.isFile ? '列映射与单位' : '数据单位' }}</h2>
+            <div class="muted" style="margin-top: 4px; word-break: break-all">{{ activeCheck.name }}</div>
+          </div>
+
+          <template v-if="activeCheck.isFile">
+            <div v-if="activeCheck.sheets.length > 1" class="field">
+              <label class="field-label">Excel 工作表</label>
+              <select
+                class="select"
+                :value="activeCheck.activeSheetName"
+                :disabled="sheetLoading"
+                @change="onSheetChange($event.target.value)"
+              >
+                <option v-for="sheet in activeCheck.sheets" :key="sheet" :value="sheet">
+                  {{ sheet }}
+                </option>
+              </select>
+            </div>
+            <div v-if="sheetError" class="alert-box alert-error">{{ sheetError }}</div>
+
+            <div class="field">
+              <label class="field-label">数据起始行</label>
+              <input
+                v-model="activeRun.mapping.startRow"
+                class="input tabular"
+                type="number"
+                min="1"
+                :disabled="sheetLoading"
+                @input="onMappingEdited"
+              />
+              <span class="muted">从第 1 行计数，填写第一行数值所在行号。</span>
+            </div>
+
+            <div class="calc-form-row">
+              <div class="field">
+                <label class="field-label">温度列</label>
+                <select
+                  class="select"
+                  :value="activeRun.mapping.tempColIndex"
+                  :disabled="sheetLoading"
+                  @change="onColSelect('tempColIndex', Number($event.target.value))"
+                >
+                  <option :value="-1">请选择温度列</option>
+                  <option
+                    v-for="(col, idx) in activeCheck.columns"
+                    :key="idx"
+                    :value="idx"
+                  >
+                    {{ col }}
+                  </option>
+                </select>
+              </div>
+              <div class="field">
+                <label class="field-label">质量列</label>
+                <select
+                  class="select"
+                  :value="activeRun.mapping.massColIndex"
+                  :disabled="sheetLoading"
+                  @change="onColSelect('massColIndex', Number($event.target.value))"
+                >
+                  <option :value="-1">请选择质量列</option>
+                  <option
+                    v-for="(col, idx) in activeCheck.columns"
+                    :key="idx"
+                    :value="idx"
+                  >
+                    {{ col }}
+                  </option>
+                </select>
+              </div>
+            </div>
+          </template>
+
+          <div class="field">
+            <label class="field-label">温度单位</label>
+            <div class="radio-row">
+              <label class="radio-item">
+                <input
+                  type="radio"
+                  value="C"
+                  :checked="activeRun.input.tempUnit === 'C'"
+                  :disabled="sheetLoading"
+                  @change="onUnitChange('tempUnit', 'C')"
+                />
+                摄氏度 ℃
+              </label>
+              <label class="radio-item">
+                <input
+                  type="radio"
+                  value="K"
+                  :checked="activeRun.input.tempUnit === 'K'"
+                  :disabled="sheetLoading"
+                  @change="onUnitChange('tempUnit', 'K')"
+                />
+                开尔文 K
+              </label>
+            </div>
+          </div>
+
+          <div class="field">
+            <label class="field-label">质量类型</label>
+            <div class="radio-row">
+              <label class="radio-item">
+                <input
+                  type="radio"
+                  value="mass_mg"
+                  :checked="activeRun.input.massType === 'mass_mg'"
+                  :disabled="sheetLoading"
+                  @change="onUnitChange('massType', 'mass_mg')"
+                />
+                样品质量 mg
+              </label>
+              <label class="radio-item">
+                <input
+                  type="radio"
+                  value="tg_percent"
+                  :checked="activeRun.input.massType === 'tg_percent'"
+                  :disabled="sheetLoading"
+                  @change="onUnitChange('massType', 'tg_percent')"
+                />
+                剩余质量 TG%
+              </label>
+              <label class="radio-item">
+                <input
+                  type="radio"
+                  value="loss_percent"
+                  :checked="activeRun.input.massType === 'loss_percent'"
+                  :disabled="sheetLoading"
+                  @change="onUnitChange('massType', 'loss_percent')"
+                />
+                失重率 %
+              </label>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            class="btn-secondary btn-block"
+            :disabled="sheetLoading"
+            @click="applyMappingToAll"
+          >
+            {{ activeCheck.isFile ? '将当前列与单位配置一键应用到全部炉次' : '将当前单位一键应用到全部炉次' }}
+          </button>
+        </section>
+
+        <section class="card stack">
+          <div class="row-between">
+            <h2 class="card-title">数据体检</h2>
+            <span v-if="activeCheck.errors.length" class="badge-error">需修正</span>
+            <span
+              v-else-if="activeCheck.warnings.length || activeCheck.encodingWarning || activeCheck.skippedCount"
+              class="badge-warn"
+            >
+              有提醒
+            </span>
+            <span v-else class="badge-ok">通过</span>
+          </div>
+
+          <div v-if="activeCheck.encodingNotice" class="alert-box alert-info">
+            {{ activeCheck.encodingNotice }}
+          </div>
+
+          <div class="calc-metrics">
+            <div class="calc-metric">
+              <span class="muted">有效点数</span>
+              <strong class="tabular">{{ activeCheck.validCount }}</strong>
+            </div>
+            <div class="calc-metric">
+              <span class="muted">跳过的非数字行</span>
+              <strong class="tabular">{{ activeCheck.skippedCount }}</strong>
+            </div>
+            <div class="calc-metric">
+              <span class="muted">初值 m₀（{{ activeRun.input.massType === 'mass_mg' ? 'mg' : '%' }}）</span>
+              <strong class="tabular">{{ activeCheck.m0 }}</strong>
+            </div>
+            <div class="calc-metric">
+              <span class="muted">末值 m_f（{{ activeRun.input.massType === 'mass_mg' ? 'mg' : '%' }}）</span>
+              <strong class="tabular">{{ activeCheck.mf }}</strong>
+            </div>
+            <div class="calc-metric">
+              <span class="muted">起始温度（℃）</span>
+              <strong class="tabular">{{ activeCheck.startTemp }}</strong>
+            </div>
+            <div class="calc-metric">
+              <span class="muted">终止温度（℃）</span>
+              <strong class="tabular">{{ activeCheck.endTemp }}</strong>
+            </div>
+          </div>
+
+          <div v-if="activeCheck.errors.length" class="alert-box alert-error">
+            <div v-for="(err, idx) in activeCheck.errors" :key="idx">{{ err }}</div>
+          </div>
+
+          <div v-if="activeCheck.encodingWarning || activeCheck.warnings.length" class="alert-box alert-warning">
+            <div v-if="activeCheck.encodingWarning">{{ activeCheck.encodingWarning }}</div>
+            <div v-for="(warn, idx) in activeCheck.warnings" :key="idx">{{ warn }}</div>
+          </div>
+        </section>
+      </div>
+
+      <section v-if="activeCheck" class="card stack">
+        <div class="row-between">
+          <h2 class="card-title">转化率预览</h2>
+          <span v-if="previewSlice.total" class="muted tabular">
+            第 {{ previewSlice.first }}–{{ previewSlice.last }} 点，共 {{ previewSlice.total }} 点
+          </span>
+        </div>
+
+        <template v-if="previewSlice.total">
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>温度（℃）</th>
+                  <th>温度（K）</th>
+                  <th>原始质量</th>
+                  <th>转化率 α</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="item in previewSlice.items" :key="item.rowNumber">
+                  <td>{{ item.tempC }}</td>
+                  <td>{{ item.tempK }}</td>
+                  <td>{{ item.mass }}</td>
+                  <td>{{ item.alpha }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <div v-if="previewSlice.pageCount > 1" class="pager">
+            <button
+              type="button"
+              class="btn-secondary btn-sm"
+              :disabled="previewPage === 0"
+              @click="previewPage -= 1"
+            >
+              上一页
+            </button>
+            <span class="tabular">第 {{ previewPage + 1 }} / {{ previewSlice.pageCount }} 页</span>
+            <button
+              type="button"
+              class="btn-secondary btn-sm"
+              :disabled="previewPage + 1 >= previewSlice.pageCount"
+              @click="previewPage += 1"
+            >
+              下一页
+            </button>
+          </div>
+        </template>
+        <div v-else class="muted">修正上方错误后即可预览转化率。</div>
+      </section>
+
+      <div v-if="pendingChecksCount > 0" class="alert-box alert-error">
+        还有 {{ pendingChecksCount }} 炉存在阻断错误，请切换上方炉次标签检查并修正。
+      </div>
+
+      <div class="calc-nav-footer">
+        <button type="button" class="btn-secondary" @click="step = 1">上一步：导入数据</button>
+        <button
+          type="button"
+          class="btn-primary"
+          :disabled="sheetLoading || pendingChecksCount > 0"
+          @click="nextStep"
+        >
+          下一步：设置参数
+        </button>
+      </div>
+    </template>
+
+    <!-- 第 3 步：设置参数 -->
+    <template v-else-if="step === 3">
+      <div class="calc-step2-grid">
+        <section class="card stack">
+          <h2 class="card-title">实验信息</h2>
+          <div class="field">
+            <label class="field-label">实验名称</label>
+            <input v-model="form.title" class="input" type="text" />
+          </div>
+          <div class="field">
+            <label class="field-label">样品名称</label>
+            <input v-model="form.sampleName" class="input" type="text" placeholder="例如 生物质/聚合物样品" />
+          </div>
+          <div class="field">
+            <label class="field-label">混合比例（选填）</label>
+            <input v-model="form.mixRatio" class="input" type="text" placeholder="例如 70:30" />
+          </div>
+        </section>
+
+        <section class="card stack">
+          <h2 class="card-title">转化率与温区参数</h2>
+          <div class="calc-form-row">
+            <div class="field">
+              <label class="field-label">起始 α</label>
+              <input v-model="form.alphaMin" class="input tabular" type="text" inputmode="decimal" />
+            </div>
+            <div class="field">
+              <label class="field-label">终止 α</label>
+              <input v-model="form.alphaMax" class="input tabular" type="text" inputmode="decimal" />
+            </div>
+            <div class="field">
+              <label class="field-label">步长 Δα</label>
+              <input v-model="form.alphaStep" class="input tabular" type="text" inputmode="decimal" />
+            </div>
+          </div>
+
+          <div v-if="paramState.alphaCount" class="alert-box alert-info tabular">
+            将计算 {{ paramState.alphaCount }} 个等转化率点
+          </div>
+
+          <div class="field">
+            <label class="field-label">R² 预警阈值</label>
+            <input v-model="form.r2WarningThreshold" class="input tabular" type="text" inputmode="decimal" />
+          </div>
+
+          <div class="temp-range-box">
+            <label class="toggle-line">
+              <input v-model="form.useTempRange" type="checkbox" />
+              <strong>限定计算温度区间</strong>
+            </label>
+            <div v-if="form.useTempRange" class="calc-form-row" style="margin-top: 10px">
+              <div class="field">
+                <label class="field-label">起始温度（℃）</label>
+                <input v-model="form.minC" class="input tabular" type="text" inputmode="decimal" placeholder="如 200" />
+              </div>
+              <div class="field">
+                <label class="field-label">终止温度（℃）</label>
+                <input v-model="form.maxC" class="input tabular" type="text" inputmode="decimal" placeholder="如 600" />
+              </div>
+            </div>
+            <div class="muted" style="margin-top: 6px">仅限定计算温区，绝不修改原始采样数据。</div>
+          </div>
+        </section>
+      </div>
+
+      <div v-if="paramState.errors.length" class="alert-box alert-error">
+        <div v-for="(err, idx) in paramState.errors" :key="idx">{{ err }}</div>
+      </div>
+
+      <div class="calc-nav-footer">
+        <button type="button" class="btn-secondary" @click="step = 2">上一步：检查数据</button>
+        <button
+          type="button"
+          class="btn-primary"
+          :disabled="paramState.errors.length > 0"
+          @click="nextStep"
+        >
+          下一步：开始计算
+        </button>
+      </div>
+    </template>
+
+    <!-- 第 4 步：FWO 计算与提取温度预览 -->
+    <template v-else-if="step === 4">
+      <section class="card row-between">
+        <div>
+          <h2 class="card-title">执行 FWO 计算</h2>
+          <p class="muted" style="margin: 4px 0 0">
+            使用 {{ runs.length }} 炉数据计算 {{ paramState.alphaCount }} 个转化率点。
+          </p>
+        </div>
+        <button
+          type="button"
+          class="btn-primary"
+          :disabled="calculating"
+          @click="calculate"
+        >
+          {{ calculating ? '正在计算…' : '开始 FWO 计算' }}
+        </button>
+      </section>
+
+      <section v-if="calculationErrors.length" class="card stack-sm" style="border-color: #f0baba">
+        <h3 class="card-title" style="color: #991b1b">计算失败</h3>
+        <div class="alert-box alert-error">
+          <div v-for="(err, idx) in calculationErrors" :key="idx">{{ err }}</div>
+        </div>
+      </section>
+
+      <template v-if="completed">
+        <section class="card stack">
+          <div class="row-between">
+            <h2 class="card-title">计算摘要</h2>
+            <button type="button" class="btn-primary" @click="viewResult">
+              查看完整 FWO 结果与科研图表 →
+            </button>
+          </div>
+
+          <div v-if="completed.result.summary.includedCount" class="calc-energy-box">
+            <div class="muted">平均表观活化能 ± 总体标准差</div>
+            <div class="calc-energy-val tabular">
+              {{ formatNum(completed.result.summary.meanEa, 2) }} ± {{ formatNum(completed.result.summary.stdEa, 2) }}
+              <span>kJ/mol</span>
+            </div>
+          </div>
+
+          <div class="calc-metrics calc-metrics--4">
+            <div class="calc-metric">
+              <span class="muted">有效拟合 / 全部 α</span>
+              <strong class="tabular">
+                {{ completed.result.summary.validCount }} / {{ completed.result.summary.totalCount }}
+              </strong>
+            </div>
+            <div class="calc-metric">
+              <span class="muted">平均 R²</span>
+              <strong class="tabular">{{ formatNum(completed.result.summary.meanR2, 4) }}</strong>
+            </div>
+            <div class="calc-metric">
+              <span class="muted">预警点</span>
+              <strong class="tabular">{{ completed.result.summary.warningCount }}</strong>
+            </div>
+            <div class="calc-metric">
+              <span class="muted">拟合失败点</span>
+              <strong class="tabular">{{ completed.result.summary.errorCount }}</strong>
+            </div>
+          </div>
+        </section>
+
+        <section class="card stack">
+          <div class="row-between">
+            <div>
+              <h2 class="card-title">提取温度 Tα 对照表</h2>
+              <span class="muted">
+                当前单位 {{ temperatureUnit === 'K' ? '开尔文 K' : '摄氏度 ℃' }} · 各列 β 单位为 K/min
+              </span>
+            </div>
+            <div class="unit-switch">
+              <button
+                type="button"
+                class="btn-sm"
+                :class="temperatureUnit === 'K' ? 'btn-primary' : 'btn-secondary'"
+                @click="temperatureUnit = 'K'"
+              >
+                开尔文 K
+              </button>
+              <button
+                type="button"
+                class="btn-sm"
+                :class="temperatureUnit === 'C' ? 'btn-primary' : 'btn-secondary'"
+                @click="temperatureUnit = 'C'"
+              >
+                摄氏度 ℃
+              </button>
+            </div>
+          </div>
+
+          <div class="legend-row">
+            <span class="badge-warn">多次穿越</span>
+            <span class="badge-error">缺失</span>
+          </div>
+
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>α</th>
+                  <th v-for="rate in completed.result.heatingRates" :key="rate">
+                    β = {{ rate }}
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="row in tempSlice.items" :key="row.alpha">
+                  <td><strong>{{ row.alpha }}</strong></td>
+                  <td
+                    v-for="cell in row.cells"
+                    :key="cell.rate"
+                    :class="{
+                      'cell-warn': cell.status === 'warning',
+                      'cell-err': cell.status === 'error'
+                    }"
+                  >
+                    <div>{{ cell.label }}</div>
+                    <div v-if="cell.status === 'warning'" class="cell-caption">多次穿越</div>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div v-if="tempSlice.pageCount > 1" class="pager">
+            <button
+              type="button"
+              class="btn-secondary btn-sm"
+              :disabled="tempPage === 0"
+              @click="tempPage -= 1"
+            >
+              上一页
+            </button>
+            <span class="tabular">第 {{ tempSlice.first }}–{{ tempSlice.last }} / {{ tempSlice.total }} 行</span>
+            <button
+              type="button"
+              class="btn-secondary btn-sm"
+              :disabled="tempPage + 1 >= tempSlice.pageCount"
+              @click="tempPage += 1"
+            >
+              下一页
+            </button>
+          </div>
+        </section>
+
+        <div class="calc-nav-footer">
+          <button type="button" class="btn-secondary" @click="step = 3">返回修改参数</button>
+          <button type="button" class="btn-primary" @click="viewResult">
+            查看完整 FWO 结果与科研图表 →
+          </button>
+        </div>
+      </template>
+    </template>
+  </div>
+</template>
+
+<script setup>
+import { computed, onMounted, reactive, ref, watch } from 'vue';
+import { processCurveConversion } from '../core/conversion.js';
+import { generateAlphaList } from '../core/interpolation.js';
+import { runFwoPipeline } from '../core/pipeline.js';
+import { getMockExperiment } from '../core/mockData.js';
+import {
+  extractPointsFromTable,
+  guessHeatingRateFromFileName,
+  readTextFileFromBrowser
+} from '../utils/fileParser.js';
+import { readExcelFileFromBrowser } from '../utils/excelAdapter.js';
+import { appStore, navigateTab, showModal, showToast } from '../state/appStore.js';
+
+const stepLabels = ['导入数据', '数据体检', '参数设置', '开始计算'];
+const PREVIEW_PAGE_SIZE = 15;
+const TEMP_PAGE_SIZE = 30;
+const DECIMAL = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i;
+
+let nextRunKey = 1;
+
+function asText(v) {
+  return v == null ? '' : String(v);
+}
+
+function readNum(v) {
+  const s = asText(v).trim();
+  if (!DECIMAL.test(s)) return null;
+  const n = Number(s);
+  return Number.isFinite(n) ? n : null;
+}
+
+function formatNum(v, digits) {
+  if (!Number.isFinite(v)) return '—';
+  return digits === undefined ? String(v) : v.toFixed(digits);
+}
+
+function defaultTitle(date = new Date()) {
+  const pad = n => String(n).padStart(2, '0');
+  return `FWO实验_${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}`;
+}
+
+function findColumn(headers, pattern) {
+  const first = headers.findIndex(h => pattern.test(h));
+  if (first < 0) return -1;
+  return headers.slice(first + 1).some(h => pattern.test(h)) ? -1 : first;
+}
+
+function initTableMapping(table) {
+  const width = table.rows.reduce((max, r) => Math.max(max, r.length), table.headers.length);
+  let tempColIndex = findColumn(table.headers, /温度|\btemp(?:erature)?\b|^t\s*[([]/i);
+  let massColIndex = findColumn(table.headers, /质量|重量|失重|\b(?:mass|weight|tg)\b/i);
+  if (width === 2) {
+    if (tempColIndex < 0) tempColIndex = massColIndex === 0 ? 1 : 0;
+    if (massColIndex < 0) massColIndex = tempColIndex === 0 ? 1 : 0;
+  }
+  return {
+    columnCount: width,
+    mapping: {
+      startRow: asText(table.suggestedDataStartRow),
+      tempColIndex,
+      massColIndex
+    }
+  };
+}
+
+function parseManualPoints(text) {
+  const rawPoints = [];
+  let skippedCount = 0;
+  for (const line of String(text || '').split(/\r\n|\n|\r/)) {
+    if (!line.trim()) continue;
+    const cells = line.trim().split(/\s*[,，;；]\s*|\s+/);
+    const temp = readNum(cells[0]);
+    const mass = readNum(cells[1]);
+    if (cells.length === 2 && temp !== null && mass !== null) {
+      rawPoints.push({ temp, mass });
+    } else {
+      skippedCount += 1;
+    }
+  }
+  return { rawPoints, skippedCount };
+}
+
+function inspectEntry(entry) {
+  const errors = [];
+  const warnings = [];
+  let rawPoints = [];
+  let skippedCount = 0;
+
+  if (entry.table) {
+    const startRow = readNum(entry.mapping.startRow);
+    const validStart = Number.isInteger(startRow) && startRow >= 1 && startRow <= Math.max(1, entry.table.totalRows);
+    const tempCol = entry.mapping.tempColIndex;
+    const massCol = entry.mapping.massColIndex;
+    if (!validStart) errors.push('请填写有效的数据起始行号。');
+    if (tempCol < 0 || tempCol >= entry.columnCount) errors.push('请选择温度列。');
+    if (massCol < 0 || massCol >= entry.columnCount) errors.push('请选择质量列。');
+    if (tempCol >= 0 && tempCol === massCol) errors.push('温度列和质量列不能相同。');
+
+    if (!errors.length) {
+      const extracted = extractPointsFromTable(entry.table.rows, {
+        startRow,
+        tempColIndex: tempCol,
+        massColIndex: massCol
+      });
+      rawPoints = extracted.rawPoints;
+      skippedCount = extracted.skippedCount;
+      if (skippedCount > 0) {
+        const sampleText = extracted.skippedSamples.length ? `（如 ${extracted.skippedSamples.join('、')}）` : '';
+        warnings.push(`跳过 ${skippedCount} 行非数字或空白记录${sampleText}。`);
+      }
+    }
+  } else {
+    rawPoints = Array.isArray(entry.input.rawPoints) ? entry.input.rawPoints : [];
+    skippedCount = entry.manualSkipped || 0;
+  }
+
+  let conversion = null;
+  if (!errors.length) {
+    conversion = processCurveConversion({
+      ...entry.input,
+      heatingRate: readNum(entry.rateText),
+      rawPoints
+    });
+    errors.push(...conversion.errors);
+    warnings.push(...conversion.warnings);
+  }
+
+  return {
+    rawPoints,
+    validCount: rawPoints.length,
+    skippedCount,
+    errors,
+    warnings,
+    conversion,
+    encodingNotice: entry.table ? entry.table.encodingNotice : null,
+    encodingWarning: entry.table ? entry.table.encodingWarning : null
+  };
+}
+
+const fileInput = ref(null);
+const step = ref(1);
+const createdAt = ref(new Date().toISOString());
+const excludedAlphas = ref([]);
+const runs = ref([]);
+const selectedKey = ref('');
+const dragOver = ref(false);
+const importing = ref(false);
+const sheetLoading = ref(false);
+const calculating = ref(false);
+const manualOpen = ref(false);
+const manualError = ref('');
+const sheetError = ref('');
+const notice = ref('');
+const importErrors = ref([]);
+const calculationErrors = ref([]);
+const completed = ref(null);
+const previewPage = ref(0);
+const tempPage = ref(0);
+const temperatureUnit = ref('K');
+const inspectTick = ref(0);
+
+const manual = reactive({
+  rate: '',
+  tempUnit: 'C',
+  massType: 'mass_mg',
+  text: ''
+});
+
+const form = reactive({
+  title: defaultTitle(),
+  sampleName: '',
+  mixRatio: '',
+  alphaMin: '0.10',
+  alphaMax: '0.90',
+  alphaStep: '0.05',
+  useTempRange: false,
+  minC: '',
+  maxC: '',
+  r2WarningThreshold: '0.95'
+});
+
+const busy = computed(() => importing.value || sheetLoading.value || calculating.value);
+const isSimulated = computed(() => runs.value.some(r => r.input.isSimulated === true));
+
+function runRowCount(run) {
+  return run.table ? run.table.totalRows : (run.input.rawPoints ? run.input.rawPoints.length : 0);
+}
+
+const rateErrors = computed(() => {
+  const errs = [];
+  if (runs.value.length < 3) errs.push('至少需要添加 3 组不同升温速率的炉次数据。');
+  const seen = new Set();
+  let hasInvalid = false;
+  let hasDup = false;
+  for (const run of runs.value) {
+    const rate = readNum(run.rateText);
+    if (rate === null || rate <= 0) {
+      hasInvalid = true;
+    } else if (seen.has(rate)) {
+      hasDup = true;
+    } else {
+      seen.add(rate);
+    }
+  }
+  if (hasInvalid) errs.push('每炉升温速率 β 必须为大于 0 的有效数字（K/min）。');
+  if (hasDup) errs.push('存在重复的升温速率，各炉次 β 必须互不相同。');
+  return errs;
+});
+
+const inspections = computed(() => {
+  void inspectTick.value;
+  const map = new Map();
+  for (const run of runs.value) {
+    map.set(run.key, inspectEntry(run));
+  }
+  return map;
+});
+
+const runTabs = computed(() => {
+  return runs.value.map(run => {
+    const ins = inspections.value.get(run.key);
+    return {
+      key: run.key,
+      rate: run.rateText.trim() || '未填',
+      hasError: ins ? ins.errors.length > 0 : false
+    };
+  });
+});
+
+const activeRun = computed(() => {
+  return runs.value.find(r => r.key === selectedKey.value) || runs.value[0] || null;
+});
+
+const activeCheck = computed(() => {
+  const run = activeRun.value;
+  if (!run) return null;
+  const ins = inspections.value.get(run.key);
+  const columns = [];
+  if (run.table) {
+    const startIdx = Math.max(0, (readNum(run.mapping.startRow) || 1) - 1);
+    const sample = run.table.rows[startIdx] || [];
+    for (let i = 0; i < run.columnCount; i += 1) {
+      const header = run.table.headers[i] || `第${i + 1}列`;
+      const ex = sample[i] != null && String(sample[i]).trim() !== '' ? `（例：${String(sample[i]).slice(0, 14)}）` : '';
+      columns.push(`列 ${i + 1}：${header}${ex}`);
+    }
+  }
+  const meta = ins.conversion && ins.conversion.meta ? ins.conversion.meta : {};
+  return {
+    name: run.name,
+    isFile: Boolean(run.table),
+    sheets: run.table ? run.table.sheetNames || [] : [],
+    activeSheetName: run.table ? run.table.activeSheetName || '' : '',
+    columns,
+    validCount: ins.validCount,
+    skippedCount: ins.skippedCount,
+    m0: formatNum(meta.m0, 4),
+    mf: formatNum(meta.mf, 4),
+    startTemp: formatNum(meta.startTempC, 2),
+    endTemp: formatNum(meta.endTempC, 2),
+    errors: ins.errors,
+    warnings: ins.warnings,
+    encodingNotice: ins.encodingNotice,
+    encodingWarning: ins.encodingWarning,
+    points: ins.conversion && ins.conversion.ok ? ins.conversion.points : []
+  };
+});
+
+const pendingChecksCount = computed(() => {
+  let count = 0;
+  for (const run of runs.value) {
+    const ins = inspections.value.get(run.key);
+    if (!ins || ins.errors.length > 0) count += 1;
+  }
+  return count;
+});
+
+const previewSlice = computed(() => {
+  const pts = activeCheck.value ? activeCheck.value.points : [];
+  const total = pts.length;
+  const pageCount = Math.max(1, Math.ceil(total / PREVIEW_PAGE_SIZE));
+  const safePage = Math.max(0, Math.min(previewPage.value, pageCount - 1));
+  const start = safePage * PREVIEW_PAGE_SIZE;
+  const items = pts.slice(start, start + PREVIEW_PAGE_SIZE).map((pt, idx) => ({
+    rowNumber: start + idx + 1,
+    tempC: formatNum(pt.tempC, 2),
+    tempK: formatNum(pt.tempK, 2),
+    mass: formatNum(pt.rawMass, 4),
+    alpha: formatNum(pt.alpha, 4)
+  }));
+  return { total, pageCount, first: start + 1, last: Math.min(total, start + items.length), items };
+});
+
+const paramState = computed(() => {
+  const alphaMin = readNum(form.alphaMin);
+  const alphaMax = readNum(form.alphaMax);
+  const alphaStep = readNum(form.alphaStep);
+  const grid = generateAlphaList(alphaMin, alphaMax, alphaStep);
+  const errors = grid.errors.slice();
+  const r2WarningThreshold = readNum(form.r2WarningThreshold);
+  if (r2WarningThreshold === null || r2WarningThreshold < 0 || r2WarningThreshold > 1) {
+    errors.push('R² 预警阈值必须在 0 到 1 之间。');
+  }
+  let tempRange = null;
+  if (form.useTempRange) {
+    const minC = readNum(form.minC);
+    const maxC = readNum(form.maxC);
+    if (minC === null || maxC === null || minC >= maxC) {
+      errors.push('请填写两个有效温度，起始温度必须低于终止温度。');
+    } else {
+      tempRange = { minC, maxC };
+    }
+  }
+  return {
+    errors,
+    alphaCount: grid.alphas.length,
+    config: {
+      alphaMin,
+      alphaMax,
+      alphaStep,
+      tempRange,
+      r2WarningThreshold,
+      excludedAlphas: excludedAlphas.value.slice()
+    }
+  };
+});
+
+const tempSlice = computed(() => {
+  if (!completed.value) return { total: 0, pageCount: 1, first: 0, last: 0, items: [] };
+  const result = completed.value.result;
+  const rows = result.rows || [];
+  const total = rows.length;
+  const pageCount = Math.max(1, Math.ceil(total / TEMP_PAGE_SIZE));
+  const safePage = Math.max(0, Math.min(tempPage.value, pageCount - 1));
+  const start = safePage * TEMP_PAGE_SIZE;
+  const items = rows.slice(start, start + TEMP_PAGE_SIZE).map(row => {
+    const pairs = new Map((row.temperaturesK || []).map(p => [p.heatingRate, p]));
+    return {
+      alpha: formatNum(row.alpha, 2),
+      cells: result.heatingRates.map(rate => {
+        const pt = pairs.get(rate);
+        const val = pt && (temperatureUnit.value === 'K' ? pt.tempK : pt.tempC);
+        if (!pt || pt.valid === false || !Number.isFinite(val)) {
+          return { rate, label: '缺失', status: 'error' };
+        }
+        return { rate, label: val.toFixed(2), status: pt.multiCross ? 'warning' : 'ok' };
+      })
+    };
+  });
+  return { total, pageCount, first: start + 1, last: Math.min(total, start + items.length), items };
+});
+
+function resetDraft({ meta = {}, draftRuns = [], config = {}, startNotice = '' } = {}) {
+  createdAt.value = new Date().toISOString();
+  excludedAlphas.value = Array.isArray(config.excludedAlphas) ? config.excludedAlphas.slice() : [];
+  runs.value = draftRuns.map(run => ({
+    key: `run-${nextRunKey++}`,
+    name: run.name || `炉次 ${run.heatingRate || ''}`,
+    rateText: run.heatingRate != null ? String(run.heatingRate) : '',
+    input: {
+      id: run.id || null,
+      name: run.name || '',
+      tempUnit: run.tempUnit || 'C',
+      massType: run.massType || 'mass_mg',
+      rawPoints: Array.isArray(run.rawPoints) ? run.rawPoints.slice() : [],
+      isSimulated: run.isSimulated === true
+    },
+    table: null,
+    rawBytes: null,
+    columnCount: 0,
+    mapping: null,
+    manualSkipped: 0
+  }));
+  selectedKey.value = runs.value[0] ? runs.value[0].key : '';
+  step.value = 1;
+  notice.value = startNotice;
+  importErrors.value = [];
+  manualError.value = '';
+  sheetError.value = '';
+  calculationErrors.value = [];
+  completed.value = null;
+  previewPage.value = 0;
+  tempPage.value = 0;
+
+  form.title = asText(meta.title) || defaultTitle();
+  form.sampleName = asText(meta.sampleName);
+  form.mixRatio = asText(meta.mixRatio);
+  form.alphaMin = asText(config.alphaMin ?? '0.10');
+  form.alphaMax = asText(config.alphaMax ?? '0.90');
+  form.alphaStep = asText(config.alphaStep ?? '0.05');
+  form.useTempRange = Boolean(config.tempRange);
+  form.minC = asText(config.tempRange && config.tempRange.minC);
+  form.maxC = asText(config.tempRange && config.tempRange.maxC);
+  form.r2WarningThreshold = asText(config.r2WarningThreshold ?? '0.95');
+}
+
+function triggerFilePicker() {
+  if (importing.value || !fileInput.value) return;
+  fileInput.value.value = '';
+  fileInput.value.click();
+}
+
+async function handleFiles(fileList) {
+  const files = Array.from(fileList || []);
+  if (!files.length || importing.value) return;
+  importing.value = true;
+  importErrors.value = [];
+  notice.value = '';
+  let added = 0;
+  let gbkCount = 0;
+
+  try {
+    for (const file of files) {
+      const ext = file.name.split('.').pop().toLowerCase();
+      try {
+        let table;
+        let rawBytes = null;
+        if (ext === 'xlsx') {
+          table = await readExcelFileFromBrowser(file, file.name);
+          rawBytes = table.rawBytes;
+        } else if (ext === 'csv' || ext === 'txt') {
+          table = await readTextFileFromBrowser(file, file.name);
+          if (table.detectedEncoding === 'GB18030') gbkCount += 1;
+        } else {
+          throw new Error(`「${file.name}」不受支持，请选择 CSV、TXT 或 XLSX 文件。`);
+        }
+
+        const guessed = guessHeatingRateFromFileName(file.name);
+        const { columnCount, mapping } = initTableMapping(table);
+        const entry = {
+          key: `run-${nextRunKey++}`,
+          name: file.name,
+          rateText: guessed != null ? String(guessed) : '',
+          input: {
+            id: `file-${Date.now()}-${nextRunKey}`,
+            name: file.name,
+            tempUnit: 'C',
+            massType: 'mass_mg',
+            rawPoints: [],
+            isSimulated: false
+          },
+          table,
+          rawBytes,
+          columnCount,
+          mapping,
+          manualSkipped: 0
+        };
+        runs.value.push(entry);
+        added += 1;
+      } catch (err) {
+        importErrors.value.push(err && err.message ? err.message : `导入「${file.name}」失败。`);
+      }
+    }
+    if (added > 0) {
+      completed.value = null;
+      if (!selectedKey.value && runs.value[0]) selectedKey.value = runs.value[0].key;
+      const gbkText = gbkCount ? `（其中 ${gbkCount} 个文件已自动按 GBK/GB18030 解码）` : '';
+      notice.value = `已导入 ${added} 个文件${gbkText}，请核对各炉升温速率 β。`;
+    }
+  } finally {
+    importing.value = false;
+  }
+}
+
+function onFilesPicked(event) {
+  handleFiles(event.target.files);
+}
+
+function onDropFiles(event) {
+  dragOver.value = false;
+  if (event.dataTransfer && event.dataTransfer.files) {
+    handleFiles(event.dataTransfer.files);
+  }
+}
+
+function addManualRun() {
+  manualError.value = '';
+  const rate = readNum(manual.rate);
+  if (rate === null || rate <= 0) {
+    manualError.value = '请填写大于 0 的升温速率 β（K/min）。';
+    return;
+  }
+  const { rawPoints, skippedCount } = parseManualPoints(manual.text);
+  if (rawPoints.length < 5) {
+    manualError.value = `有效数据点不足，至少需要 5 对有效数字（当前解析到 ${rawPoints.length} 对）。`;
+    return;
+  }
+  runs.value.push({
+    key: `run-${nextRunKey++}`,
+    name: `手动录入 ${rate} K/min`,
+    rateText: String(rate),
+    input: {
+      id: `manual-${Date.now()}-${nextRunKey}`,
+      name: `手动录入 ${rate} K/min`,
+      tempUnit: manual.tempUnit,
+      massType: manual.massType,
+      rawPoints,
+      isSimulated: false
+    },
+    table: null,
+    rawBytes: null,
+    columnCount: 0,
+    mapping: null,
+    manualSkipped: skippedCount
+  });
+  manual.rate = '';
+  manual.text = '';
+  completed.value = null;
+  if (!selectedKey.value && runs.value[0]) selectedKey.value = runs.value[0].key;
+  showToast(`已添加 ${rate} K/min 手录炉次（${rawPoints.length} 点）`, 'success');
+}
+
+function removeRun(key) {
+  runs.value = runs.value.filter(r => r.key !== key);
+  if (selectedKey.value === key) {
+    selectedKey.value = runs.value[0] ? runs.value[0].key : '';
+  }
+  completed.value = null;
+}
+
+function loadMock() {
+  const mock = getMockExperiment();
+  resetDraft({
+    meta: mock.meta,
+    draftRuns: mock.runs,
+    config: mock.config,
+    startNotice: '已载入 4 炉一级反应模拟数据（5、10、15、20 K/min），可直接点「下一步」体验全流程。'
+  });
+  showToast('已载入 4 炉模拟演示数据', 'success');
+}
+
+function selectRun(key) {
+  selectedKey.value = key;
+  previewPage.value = 0;
+  sheetError.value = '';
+}
+
+async function onSheetChange(sheetName) {
+  const run = activeRun.value;
+  if (!run || !run.rawBytes || sheetLoading.value) return;
+  sheetLoading.value = true;
+  sheetError.value = '';
+  try {
+    const table = await readExcelFileFromBrowser(run.rawBytes, run.name, sheetName);
+    const { columnCount, mapping } = initTableMapping(table);
+    run.table = table;
+    run.columnCount = columnCount;
+    run.mapping = mapping;
+    previewPage.value = 0;
+    completed.value = null;
+    inspectTick.value += 1;
+  } catch (err) {
+    sheetError.value = (err && err.message) || '切换工作表失败。';
+  } finally {
+    sheetLoading.value = false;
+  }
+}
+
+function onMappingEdited() {
+  previewPage.value = 0;
+  completed.value = null;
+  inspectTick.value += 1;
+}
+
+function onColSelect(field, val) {
+  if (!activeRun.value || !activeRun.value.mapping) return;
+  activeRun.value.mapping[field] = val;
+  onMappingEdited();
+}
+
+function onUnitChange(field, val) {
+  if (!activeRun.value) return;
+  activeRun.value.input[field] = val;
+  onMappingEdited();
+}
+
+function applyMappingToAll() {
+  const source = activeRun.value;
+  if (!source) return;
+  for (const run of runs.value) {
+    if (run === source) continue;
+    run.input.tempUnit = source.input.tempUnit;
+    run.input.massType = source.input.massType;
+    if (source.mapping && run.table) {
+      run.mapping = { ...source.mapping };
+    }
+  }
+  completed.value = null;
+  inspectTick.value += 1;
+  showToast('已将当前配置应用到全部炉次', 'success');
+}
+
+function goBackToStep(target) {
+  if (target < step.value && !busy.value) {
+    step.value = target;
+  }
+}
+
+function nextStep() {
+  if (step.value === 1) {
+    if (rateErrors.value.length) return;
+    if (!selectedKey.value && runs.value[0]) selectedKey.value = runs.value[0].key;
+    step.value = 2;
+    previewPage.value = 0;
+  } else if (step.value === 2) {
+    if (pendingChecksCount.value > 0) return;
+    step.value = 3;
+  } else if (step.value === 3) {
+    if (paramState.value.errors.length) return;
+    step.value = 4;
+    completed.value = null;
+    calculationErrors.value = [];
+  }
+}
+
+function calculate() {
+  if (calculating.value || step.value !== 4) return;
+  calculating.value = true;
+  calculationErrors.value = [];
+  completed.value = null;
+
+  try {
+    const { errors, config } = paramState.value;
+    if (errors.length) {
+      calculationErrors.value = errors;
+      showModal({ title: 'FWO 计算失败', content: errors.join('\n') });
+      return;
+    }
+    const payloadRuns = runs.value.map(entry => {
+      const ins = inspections.value.get(entry.key);
+      return {
+        ...entry.input,
+        heatingRate: readNum(entry.rateText),
+        rawPoints: ins.rawPoints
+      };
+    });
+    const result = runFwoPipeline(payloadRuns, config);
+    if (!result.ok) {
+      const errs = result.errors.length ? result.errors : ['没有得到有效的 FWO 拟合。'];
+      calculationErrors.value = errs;
+      showModal({ title: 'FWO 计算失败', content: errs.join('\n') });
+      return;
+    }
+    completed.value = { runs: payloadRuns, config: result.config, result };
+    tempPage.value = 0;
+    temperatureUnit.value = 'K';
+    showToast('FWO 计算完成', 'success');
+  } catch (err) {
+    const msg = (err && err.message) || '计算时发生错误，请检查输入数据。';
+    calculationErrors.value = [msg];
+    showModal({ title: 'FWO 计算失败', content: msg });
+  } finally {
+    calculating.value = false;
+  }
+}
+
+function viewResult() {
+  if (!completed.value) return;
+  const { runs: calcRuns, config, result } = completed.value;
+  navigateTab('result', {
+    currentResult: {
+      id: null,
+      meta: {
+        title: form.title.trim() || defaultTitle(new Date(createdAt.value)),
+        sampleName: form.sampleName.trim(),
+        mixRatio: form.mixRatio.trim(),
+        createdAt: createdAt.value,
+        updatedAt: new Date().toISOString(),
+        isSimulated: result.isSimulated,
+        heatingRates: result.heatingRates.slice()
+      },
+      runs: calcRuns,
+      config,
+      result
+    }
+  });
+}
+
+function consumePendingAction() {
+  const action = appStore.pendingAction;
+  if (!action) return;
+  appStore.pendingAction = null;
+  if (action === 'new') {
+    resetDraft({ startNotice: '已新建空白实验，请导入热重文件或手动录入数据。' });
+  } else if (action === 'import') {
+    resetDraft({ startNotice: '请点击下方区域选择或拖入多个 CSV / TXT / XLSX 文件。' });
+  } else if (action === 'mock') {
+    loadMock();
+  } else if (action === 'copy' && appStore.draftExperiment) {
+    const draft = appStore.draftExperiment;
+    appStore.draftExperiment = null;
+    resetDraft({
+      meta: draft.meta,
+      draftRuns: draft.runs,
+      config: draft.config,
+      startNotice: '已复制历史实验参数与原始数据，可调整参数后重新计算。'
+    });
+  }
+}
+
+onMounted(consumePendingAction);
+watch(() => appStore.activeTab, tab => {
+  if (tab === 'calculator') consumePendingAction();
+});
+watch(() => appStore.pendingAction, () => {
+  if (appStore.activeTab === 'calculator') consumePendingAction();
+});
+</script>
+
+<style scoped>
+.calc-progress {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  padding: 12px 10px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-card);
+  background: #ffffff;
+  gap: 8px;
+}
+
+.calc-step {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 4px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--color-muted);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.calc-step:disabled {
+  cursor: default;
+}
+
+.calc-step-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 1px solid var(--color-border);
+  background: var(--color-background);
+  font-weight: 700;
+}
+
+.calc-step.is-current .calc-step-num {
+  border-color: var(--color-primary);
+  background: var(--color-primary);
+  color: #ffffff;
+}
+
+.calc-step.is-done .calc-step-num {
+  border-color: #b3cbee;
+  background: #eaf2fc;
+  color: var(--color-primary);
+}
+
+.calc-step.is-current .calc-step-label,
+.calc-step.is-done .calc-step-label {
+  color: var(--color-primary);
+  font-weight: 700;
+}
+
+.calc-step1-grid,
+.calc-step2-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.dropzone {
+  padding: 28px 20px;
+  border: 2px dashed #b4cae6;
+  border-radius: 12px;
+  background: #f7faff;
+  text-align: center;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.dropzone:hover,
+.dropzone.is-dragover {
+  border-color: var(--color-primary);
+  background: #eaf2fd;
+}
+
+.dropzone-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  margin-bottom: 8px;
+  border-radius: 50%;
+  background: #ddeafa;
+  color: var(--color-primary);
+  font-size: 20px;
+  font-weight: 700;
+}
+
+.dropzone-title {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--color-primary);
+  margin-bottom: 4px;
+}
+
+.calc-import-btns {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.manual-box {
+  padding: 16px;
+  border: 1px solid var(--color-border);
+  border-radius: 12px;
+  background: #f9fbfe;
+}
+
+.manual-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.calc-form-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 12px;
+}
+
+.radio-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  min-height: 36px;
+  align-items: center;
+}
+
+.radio-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.calc-run-item {
+  padding-top: 12px;
+  border-top: 1px solid var(--color-border);
+}
+
+.calc-run-name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+  word-break: break-all;
+}
+
+.calc-run-controls {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+  margin-top: 8px;
+}
+
+.calc-run-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.calc-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 38px;
+  padding: 6px 16px;
+  border: 1px solid #c8d5e5;
+  border-radius: 999px;
+  background: #ffffff;
+  color: var(--color-primary);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.calc-tab.is-active {
+  border-color: var(--color-primary);
+  background: var(--color-primary);
+  color: #ffffff;
+}
+
+.calc-tab-err {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: #ffeded;
+  color: #9f2020;
+  font-size: 11px;
+}
+
+.calc-metrics {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.calc-metrics--4 {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.calc-metric {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--color-background);
+}
+
+.calc-metric strong {
+  font-size: 16px;
+  color: var(--color-text);
+}
+
+.temp-range-box {
+  padding: 12px 14px;
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+  background: #f9fbfe;
+}
+
+.toggle-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.calc-nav-footer {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.calc-energy-box {
+  padding: 14px 18px;
+  border-left: 5px solid var(--color-primary);
+  border-radius: 10px;
+  background: #edf4fe;
+}
+
+.calc-energy-val {
+  margin-top: 4px;
+  color: var(--color-primary);
+  font-size: 26px;
+  font-weight: 700;
+}
+
+.calc-energy-val span {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.unit-switch,
+.legend-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.cell-warn {
+  background: #fff1cb !important;
+  color: #854d0e;
+}
+
+.cell-err {
+  background: #ffe9e9 !important;
+  color: #991b1b;
+  font-weight: 600;
+}
+
+.cell-caption {
+  font-size: 11px;
+}
+
+@media (max-width: 860px) {
+  .calc-step1-grid,
+  .calc-step2-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .calc-metrics--4 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 560px) {
+  .calc-import-btns {
+    grid-template-columns: 1fr;
+  }
+
+  .calc-nav-footer button {
+    flex: 1;
+  }
+}
+</style>
