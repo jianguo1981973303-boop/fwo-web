@@ -14,14 +14,13 @@
           <div class="picker-heading">
             <h2 :id="id + '-title'" tabindex="-1" autofocus>选择要导入的 Excel 工作表</h2>
             <p :id="id + '-description'" class="muted">
-              勾选同一样品、同一混合比例下不同升温速率的数据表（FWO 至少需要 3 个不同的有效 β），系统将跳过说明表并仅完整解析选中项。
+              勾选同一样品、同一混合比例下不同升温速率的数据表（FWO 至少需要 3 个不同的有效 β），系统仅完整解析选中项。
             </p>
           </div>
           <button
             type="button"
             class="btn-secondary picker-close"
             aria-label="关闭"
-            :disabled="loading"
             @click="requestClose"
           >×</button>
         </header>
@@ -74,9 +73,16 @@
           </p>
           <p v-if="!filteredGroups.length" class="muted picker-hint">没有符合条件的工作表。</p>
 
+          <p v-if="directRuns.length" class="picker-hint">本批同时导入 {{ directRuns.map(run => run.name).join('、') }}</p>
+          <div v-for="(item, index) in failures" :key="index" class="picker-hint">{{ item.name }} · {{ item.message }}
+            <button class="btn-secondary btn-sm" @click="$emit('omit-failure', index)">移除失败文件</button>
+          </div>
+          <p v-if="error" role="alert" class="alert-box alert-error">{{ error }}</p>
           <section v-for="group in filteredGroups" :key="group.workbookId" class="picker-workbook">
             <header class="workbook-heading">
               <h3>{{ group.fileName }}</h3>
+              <button v-if="group.sheets.some(s => !s.hasNumericData)" class="btn-secondary btn-sm" :disabled="loading"
+                @click="$emit('probe', group.workbookId, group.sheets.filter(s => !s.hasNumericData).map(s => s.sheetName))">深度探查未识别表</button>
               <span class="muted">有效数据表 {{ group.validCount }} / 总计 {{ group.totalCount }} 张</span>
             </header>
             <ul class="workbook-sheets">
@@ -90,12 +96,12 @@
                   <input
                     type="checkbox"
                     :checked="selectedKeys.has(sheet.key)"
-                    :disabled="!sheet.hasNumericData || loading"
+                    :disabled="loading"
                     @change="setSelected(sheet.key, $event.target.checked)"
                   >
                   <span class="sheet-details">
                     <span class="sheet-name">{{ sheet.sheetName }}</span>
-                    <span v-if="!sheet.hasNumericData" class="picker-badge">说明/无有效数据</span>
+                    <span v-if="!sheet.hasNumericData" class="picker-badge">未识别，可手选</span>
                     <span v-if="importedKeys.has(sheet.key)" class="picker-badge badge-imported">已导入</span>
                   </span>
                 </label>
@@ -107,7 +113,7 @@
                     placeholder="输入 β"
                     :aria-label="group.fileName + ' ' + sheet.sheetName + ' 的升温速率 β'"
                     :value="manualRates.get(sheet.key) ?? sheet.rateText"
-                    :disabled="!sheet.hasNumericData || loading"
+                    :disabled="loading"
                     @input="manualRates.set(sheet.key, $event.target.value)"
                   >
                   <span
@@ -127,24 +133,24 @@
           <fieldset v-if="existingRunCount > 0" class="picker-modes" aria-label="导入模式" :disabled="loading">
             <label>
               <input v-model="mode" type="radio" :name="id + '-mode'" value="append">
-              追加到当前炉次
+              追加到当前实验数据
             </label>
             <label>
               <input v-model="mode" type="radio" :name="id + '-mode'" value="replace">
-              替换当前炉次
+              替换当前实验数据
             </label>
           </fieldset>
           <div class="picker-footer-row">
             <div class="picker-status" aria-live="polite">
-              <strong>已选 {{ selections.length }} 张工作表</strong>
+              <strong>已选 {{ selections.length }} 张工作表 · 本批{{ importMode === 'replace' ? '替换为' : '追加' }} {{ batchCount }} 组实验数据</strong>
               <p v-if="rateNotice" class="picker-notice">{{ rateNotice }}</p>
             </div>
             <div class="picker-actions">
-              <button type="button" class="btn-secondary" :disabled="loading" @click="requestClose">取消</button>
+              <button type="button" class="btn-secondary" @click="requestClose">取消</button>
               <button
                 type="button"
                 class="btn-primary"
-                :disabled="!selections.length || loading"
+                :disabled="(!selections.length && !directRuns.length) || failures.length > 0 || loading"
                 @click="confirmSelection"
               >
                 {{ loading ? '正在解析所选工作表…' : '导入选中的 ' + selections.length + ' 张工作表' }}
@@ -163,12 +169,15 @@ import { computed, onBeforeUnmount, ref, useId, watch, watchEffect } from 'vue';
 const props = defineProps({
   visible: { type: Boolean, default: false },
   workbooks: { type: Array, default: () => [] },
+  directRuns: { type: Array, default: () => [] },
+  failures: { type: Array, default: () => [] },
+  error: { type: String, default: '' },
   existingRunCount: { type: Number, default: 0 },
   existingKeys: { type: Array, default: () => [] },
   loading: { type: Boolean, default: false }
 });
 
-const emit = defineEmits(['close', 'confirm']);
+const emit = defineEmits(['close', 'confirm', 'probe', 'omit-failure']);
 const rateSourceLabels = {
   sheet: 'Sheet名',
   file: '文件名',
@@ -227,7 +236,7 @@ function bulkTargets(rows) {
 const allTargets = computed(() => bulkTargets(allRows.value));
 const filteredTargets = computed(() => bulkTargets(filteredGroups.value.flatMap(group => group.sheets)));
 const selections = computed(() => allRows.value
-  .filter(sheet => sheet.hasNumericData && selectedKeys.value.has(sheet.key))
+  .filter(sheet => selectedKeys.value.has(sheet.key))
   .map(sheet => ({
     workbookId: sheet.workbookId,
     fileName: sheet.fileName,
@@ -235,6 +244,17 @@ const selections = computed(() => allRows.value
     rateText: manualRates.value.get(sheet.key) ?? sheet.rateText,
     rateSource: manualRates.value.has(sheet.key) ? 'manual' : sheet.rateSource
   })));
+
+const batchCount = computed(() => {
+  const seen = new Set(importMode.value === 'append' ? props.existingKeys : []);
+  const keys = [...props.directRuns.map(run => run.sourceKey), ...selections.value.map(s => s.workbookId + '::' + s.sheetName)];
+  return keys.filter(key => {
+    if (!key) return true;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  }).length;
+});
 
 function readPositiveRate(text) {
   const trimmed = text.trim();
@@ -274,7 +294,7 @@ function resetDraft() {
   showSelectionHint.value = candidates.length > 0 && !shouldPreselect;
 }
 
-watch([() => props.visible, workbookGroups], ([visible]) => {
+watch(() => props.visible, visible => {
   if (visible) resetDraft();
 }, { immediate: true });
 
@@ -301,11 +321,11 @@ function selectRows(rows) {
 }
 
 function requestClose() {
-  if (props.visible && !props.loading) emit('close');
+  if (props.visible) emit('close');
 }
 
 function confirmSelection() {
-  if (props.visible && !props.loading && selections.value.length) {
+  if (props.visible && !props.loading && !props.failures.length && (selections.value.length || props.directRuns.length)) {
     emit('confirm', { mode: importMode.value, selections: selections.value });
   }
 }

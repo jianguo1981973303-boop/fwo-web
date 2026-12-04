@@ -19,6 +19,14 @@ function countNumbers(row) {
   return row.filter(cell => toFiniteNumber(cell) !== null).length;
 }
 
+export function hasNumericRows(rows, startIndex = 0, minimum = 5) {
+  let found = 0;
+  for (let i = startIndex; i < rows.length; i++) {
+    if (!isMetadata(rows[i]) && countNumbers(rows[i]) >= 2 && ++found >= minimum) return true;
+  }
+  return false;
+}
+
 function isMetadata(row) {
   const firstCell = row.find(cell => cell.trim() !== '');
   return firstCell !== undefined && METADATA_LABEL.test(firstCell.trim());
@@ -103,8 +111,8 @@ function guessDelimiter(text) {
   return bestDelimiter;
 }
 
-function suggestLayout(rows) {
-  const preview = rows.slice(0, PREVIEW_ROWS);
+function suggestLayout(rows, limit = PREVIEW_ROWS) {
+  const preview = rows.slice(0, limit);
   const numbers = preview.map(row => isMetadata(row) ? 0 : countNumbers(row));
   const isHeader = (row, index) => numbers[index] === 0 && !isMetadata(row) &&
     row.filter(cell => cell.trim()).length >= 2;
@@ -145,6 +153,36 @@ function suggestLayout(rows) {
 /**
  * 自动识别 UTF-8 / UTF-16 / GB18030(GBK) 字节流，兼容国内热重仪器导出的 GBK CSV/TXT。
  */
+function readUtf16(bytes, littleEndian, hasBom) {
+  const encoding = littleEndian ? 'UTF-16LE' : 'UTF-16BE';
+  try {
+    const text = new TextDecoder(encoding, { fatal: true }).decode(bytes);
+    return { text, encoding, encodingNotice: `检测到 ${encoding} 编码${hasBom ? '' : '（无 BOM）'}，已自动解码。` };
+  } catch {
+    throw new Error(`${encoding} 文件包含截断或损坏的字符，请从仪器重新导出。`);
+  }
+}
+
+function detectUtf16(bytes) {
+  // 数字、换行和分隔符的 ASCII 字节在 UTF-16 中与零字节成对。
+  let le = 0;
+  let be = 0;
+  const pairs = Math.floor(Math.min(bytes.length, 8192) / 2);
+  for (let i = 0; i < pairs; i++) {
+    const first = bytes[2 * i];
+    const second = bytes[2 * i + 1];
+    if (second === 0 && first > 0 && first < 128) le++;
+    if (first === 0 && second > 0 && second < 128) be++;
+  }
+  if (Math.max(le, be) < 4 || Math.max(le, be) < pairs * 0.15 ||
+      Math.min(le, be) > Math.max(le, be) / 4) return null;
+  const decoded = readUtf16(bytes, le > be, false);
+  if (/[\u0000-\u0008\u000e-\u001f]/.test(decoded.text)) return null;
+  // 仪器说明行可占据表头；直接查找数值记录，不受预览行数限制。
+  const numericLine = /^\s*[+-]?[\d.,]+(?:e[+-]?\d+)?[\t ,;]+[+-]?[\d.,]+/im;
+  return numericLine.test(decoded.text) ? decoded : null;
+}
+
 function decodeTextBytes(input) {
   const bytes = input instanceof Uint8Array ? input : new Uint8Array(input || 0);
   if (bytes.length === 0) {
@@ -160,19 +198,14 @@ function decodeTextBytes(input) {
     };
   }
   if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) {
-    return {
-      text: new TextDecoder('utf-16le').decode(bytes.subarray(2)),
-      encoding: 'UTF-16LE',
-      encodingNotice: '检测到 UTF-16LE 编码，已自动解码。'
-    };
+    return readUtf16(bytes.subarray(2), true, true);
   }
   if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
-    return {
-      text: new TextDecoder('utf-16be').decode(bytes.subarray(2)),
-      encoding: 'UTF-16BE',
-      encodingNotice: '检测到 UTF-16BE 编码，已自动解码。'
-    };
+    return readUtf16(bytes.subarray(2), false, true);
   }
+
+  const utf16 = detectUtf16(bytes);
+  if (utf16) return utf16;
 
   // 先严格按 UTF-8 解码
   try {
@@ -206,7 +239,7 @@ function parseTextTable(text, fileName = '', extra = {}) {
     activeSheetName: '',
     rows,
     totalRows: rows.length,
-    ...suggestLayout(rows),
+    ...suggestLayout(rows, extra.layoutPreviewRows),
     detectedEncoding: extra.encoding || (fromExcel ? 'XLSX' : 'UTF-8'),
     encodingNotice: extra.encodingNotice || null,
     encodingWarning: content.includes('\uFFFD')

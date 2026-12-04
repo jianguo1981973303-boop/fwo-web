@@ -162,3 +162,23 @@ await assert.rejects(readExcelSheetsBatch(invalidBytes, fileName, selectedNames)
 await assert.rejects(readExcelSheetsBatch(bytes, fileName, []), /至少选择一个工作表/);
 await assert.rejects(readExcelSheetsBatch(bytes, fileName, ['不存在']), /找不到工作表「不存在」/);
 console.log('PASS  无效 XLSX、预览行数及工作表选择的中文错误');
+
+const longBook = XLSX.utils.book_new();
+for (const [name, length, filler] of [['说明前缀', 245, ['仪器说明']], ['空白前缀', 240, []], ['超长稀疏', 710, []]]) {
+  const prefix = Array.from({ length }, (_, i) => i % 100 === 80 && name === '超长稀疏' ? ['备注'] : filler);
+  const data = Array.from({ length: 12 }, (_, i) => [200 + i, 90 - i]);
+  XLSX.utils.book_append_sheet(longBook, XLSX.utils.aoa_to_sheet([...prefix, headers, ...data]), name);
+}
+const longBytes = new Uint8Array(XLSX.write(longBook, {type:'array', bookType:'xlsx'}));
+const quick = await inspectExcelWorkbook(longBytes, 'long.xlsx');
+assert.ok(quick.sheets.every(s => !s.hasNumericData));
+const named = ['空白前缀', '说明前缀'];
+const deep = await captureReads(() => inspectExcelWorkbook(longBytes, 'long.xlsx', { previewRows: 600, sheetNames: named, workbookId: quick.workbookId }));
+assert.equal(deep.reads.length, 1);
+assert.deepEqual(new Set(deep.reads[0].loadedSheetNames), new Set(named));
+assert.ok(deep.result.sheets.every(s => s.hasNumericData));
+for (const table of await readExcelSheetsBatch(longBytes, 'long.xlsx', longBook.SheetNames)) {
+  assert.deepEqual(Array.from(table.rows.slice(table.suggestedDataStartRow - 1), r => Array.from(r, Number)),
+    Array.from({ length: 12 }, (_, i) => [200 + i, 90 - i]));
+}
+console.log('PASS  空白、连续说明与稀疏说明前缀支持指定表深探和超长表完整读取');

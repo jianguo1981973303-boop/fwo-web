@@ -15,8 +15,8 @@
   - `conversion.js`：统一开尔文温度（$T = t + 273.15$），按选定温区首尾计算 $\alpha$，绝不修改原始输入数据。
   - `interpolation.js`：按实测采样顺序取首次跨越温度，不外推，统计多次跨越。
   - `fwo.js`：$\lg\beta$ 对 $1000/T$ 最小二乘回归，$E_\alpha = -k \times 8.314 / 0.4567\ (\text{kJ/mol})$，总体标准差，非正活化能标记 `error`。
-  - `pipeline.js`：参数与炉次校验、串联全流程。
-  - `mockData.js`：RK4 一级反应四炉模拟（5、10、15、20 K/min，$E_{\text{true}} = 150.0\ \text{kJ/mol}$，FWO 均值约 `153.87 kJ/mol`）。
+  - `pipeline.js`：校验参数与实验数据，串联全流程。
+  - `mockData.js`：用 RK4 生成 4 组一级反应模拟实验数据（5、10、15、20 K/min，$E_{\text{true}} = 150.0\ \text{kJ/mol}$，FWO 均值约 `153.87 kJ/mol`）。
 - **浏览器适配层 (`src/utils/`)**：
   - `fileParser.js`：CSV / TXT 分隔符与表头自动识别，自动解码 UTF-8 / UTF-16 / GB18030 (GBK)。
   - `excelAdapter.js` 依赖 `public/vendor/xlsx.mini.min.js`（SheetJS 0.20.3，通过 `index.html` 挂载到 `window.XLSX`），支持工作簿预览、按选中工作表批量读取与多表 `.xlsx` 写出。
@@ -26,7 +26,7 @@
   - `chartBuilders.js` & `chartRenderer.js`：5 类图配置构建 + 纯白底 Canvas 2D 渲染（含模拟水印与 `1600×1050` 高清 PNG 导出）。
 - **响应式页面 (`src/views/` & `src/components/`)**：
   - `HomeView.vue`、`CalculatorView.vue`、`ResultView.vue`、`ProfileView.vue`、`SciChart.vue` 和 `ExcelSheetPicker.vue`。
-  - v1.1 的计算向导直接导入文本与单工作表 Excel。多工作表 Excel 可按关键词筛选同一样品、同一配比下的不同 β 曲线，按所选工作表批量解析。追加时按工作簿指纹与工作表名去重。炉次上显示 β 来源，第 2 步可手动调整工作表、列映射和单位。
+  - v1.1 的计算向导直接导入文本与单工作表 Excel。多工作表 Excel 可按关键词筛选同一样品、同一配比下的不同 β 曲线，按所选工作表批量解析。追加时按工作簿指纹与工作表名去重。每组实验数据均显示 β 来源，第 2 步可手动调整工作表、列映射和单位。
   - 电脑端显示顶部导航与宽屏表格；`<= 768px` 自动切换移动端底部标签栏。注意 CSS Grid 容器始终使用 `minmax(0, ...)` 且卡片保持 `min-width: 0`，避免窄屏横向溢出。
 
 ## 3. 修改后的必跑验证命令

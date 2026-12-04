@@ -1,3 +1,5 @@
+import { formatAlpha as alphaLabel } from './webResult.js';
+
 const COLORS = [
   '#1d4f91', '#b54a14', '#0c756e', '#88469d', '#976100', '#2877b5',
   '#a62752', '#4f6b25', '#5749b1', '#147a9b', '#865331', '#596579'
@@ -25,10 +27,6 @@ function withWatermark(bundle, config) {
 
 function alphaKey(alpha) {
   return Math.round(alpha * 10000);
-}
-
-function alphaLabel(alpha) {
-  return Number.isFinite(alpha) ? alpha.toFixed(4).replace(/(\.\d{2}\d*?)0+$/, '$1') : '—';
 }
 
 function decimalLabel(value, places) {
@@ -95,7 +93,7 @@ function temperatureSeries(curves, yValue) {
   return curves.map((curve, index) => {
     const { heatingRate, name } = curve.meta || {};
     return {
-      name: Number.isFinite(heatingRate) ? heatingRate + ' K/min' : name || '炉次 ' + (index + 1),
+      name: Number.isFinite(heatingRate) ? heatingRate + ' K/min' : name || '实验数据 ' + (index + 1),
       type: 'line',
       color: COLORS[index % COLORS.length],
       points: downsampleCurve(mapPoints(curve.points, point => point.tempC, yValue))

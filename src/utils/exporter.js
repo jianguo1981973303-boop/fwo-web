@@ -1,3 +1,4 @@
+import { adaptWebResult } from './webResult.js';
 import { buildExcelBlob } from './excelAdapter.js';
 
 const STATUS_LABELS = new Map([['ok', '正常'], ['warning', '预警'], ['error', '错误']]);
@@ -9,10 +10,11 @@ function getExportData(bundle) {
   const rates = [result.heatingRates, meta.heatingRates].find(list => Array.isArray(list) && list.length);
   const isSimulated = meta.isSimulated === true || result.isSimulated === true ||
     runs.some(run => run && run.isSimulated === true);
+  const adapted = adaptWebResult(result, bundle.config, rates || runs.map(run => run.heatingRate));
   return {
     meta,
-    result,
-    config: bundle.config || result.config || {},
+    result: adapted,
+    config: adapted.config,
     title: meta.title || '未命名实验',
     dataSource: isSimulated ? '模拟演示数据' : '真实实验数据',
     heatingRates: rates || runs.map(run => run.heatingRate).filter(Number.isFinite)
@@ -49,7 +51,7 @@ function buildSummaryRows(data) {
     ['平均 R²', numberCell(summary.meanR2)],
     ['纳入均值点数', numberCell(summary.includedCount)],
     [],
-    ['转化率 α', '活化能 Eα (kJ/mol)', 'R²', '斜率 k', '截距 C', '拟合方程', '纳入均值', '状态', '预警']
+    ['转化率 α', '活化能 Eα (kJ/mol)', 'R²', '斜率 k', '截距 C', '拟合方程', '纳入均值', '状态', '预警', '参与组数', '总组数']
   ];
 
   for (const row of result.rows) {
@@ -57,7 +59,7 @@ function buildSummaryRows(data) {
       numberCell(row.alpha), numberCell(row.eaKjMol), numberCell(row.r2),
       numberCell(row.slope), numberCell(row.intercept), row.equation || '',
       row.included ? '是' : '否', STATUS_LABELS.get(row.status) || row.status || '',
-      (row.warnings || []).join('\n')
+      (row.warnings || []).join('\n'), numberCell(row.usedCount), numberCell(row.totalRuns)
     ]);
   }
   return rows;
@@ -100,7 +102,7 @@ function buildFitRows({ result }) {
 }
 
 function buildCurveRows({ result }) {
-  const rows = [['升温速率 β (K/min)', '炉次', '温度 (℃)', '温度 (K)', '原始质量', 'TG (%)', '转化率 α']];
+  const rows = [['升温速率 β (K/min)', '实验数据', '温度 (℃)', '温度 (K)', '原始质量', 'TG (%)', '转化率 α']];
   for (const curve of result.convertedCurves || []) {
     const meta = curve.meta || {};
     for (const point of curve.points || []) {

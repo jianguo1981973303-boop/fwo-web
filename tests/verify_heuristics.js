@@ -1,3 +1,4 @@
+import { processCurveConversion } from '../src/core/conversion.js';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
@@ -256,4 +257,30 @@ test('β 来源严格按 sheet、file、estimated 的顺序回退', () => {
     rate: 20, source: 'estimated'
   });
   assert.deepEqual(resolveSheetHeatingRate(), { rate: null, source: null });
+});
+
+
+test('小时、分钟和秒还原同一升温程序，显式未知单位等待核对', () => {
+  for (const [unit, scale] of [['hours', 1 / 60], ['h', 1 / 60], ['分钟', 1], ['min', 1], ['seconds', 60]]) {
+    assert.equal(estimateHeatingRateFromRows(rampRows(2, 120, scale), [`Time(${unit})`, ...rampHeaders.slice(1)]).rate, 2);
+  }
+  for (const unit of ['ms', 'μs', 'µs', 'us', 'ns', 'day']) {
+    assert.deepEqual(estimateHeatingRateFromRows(rampRows(2), [`Time(${unit})`, ...rampHeaders.slice(1)]), noEstimate);
+  }
+  for (const [name, rate] of [['spruce_05Kmin.csv', 5], ['test_10K_min', 10], ['15K·min⁻¹', 15]]) {
+    assert.equal(guessHeatingRateFromText(name), rate);
+  }
+});
+
+test('明确剩余百分数同时覆盖高含量与低含量，逐点保留 TG', () => {
+  for (const header of ['Mass (%)', 'Weight (%)', 'TG (%)']) {
+    for (const [first, last] of [[96, 42], [1.8, 0.6]]) {
+      const rows = Array.from({length: 7}, (_, i) => [40 + i, first + (last - first) * i / 6]);
+      const { suggestedMassType } = detectTgaColumns(['Temp (C)', header], rows, 1);
+      const rawPoints = rows.map(([temp, mass]) => ({ temp, mass }));
+      const curve = processCurveConversion({ tempUnit: 'C', massType: suggestedMassType, rawPoints });
+      assert.equal(curve.ok, true);
+      assert.deepEqual(curve.points.map(p => p.tgPercent), rawPoints.map(p => p.mass));
+    }
+  }
 });

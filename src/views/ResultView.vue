@@ -46,7 +46,7 @@
         <div class="result-metric">
           <span class="muted">平均 R²</span>
           <strong class="result-metric-val tabular">{{ metrics.r2 }}</strong>
-          <span class="result-metric-note">纳入均值 α 点的相关系数均值</span>
+          <span class="result-metric-note">纳入均值的 α 点的决定系数 R² 均值</span>
         </div>
         <div class="result-metric">
           <span class="muted">纳入均值点数 / 总点数</span>
@@ -467,6 +467,7 @@
 </template>
 
 <script setup>
+import { formatAlpha } from '../utils/webResult.js';
 import { computed, reactive, ref, watch } from 'vue';
 import { summarizeFwoResults } from '../core/fwo.js';
 import {
@@ -531,11 +532,6 @@ function alphaKey(alpha) {
   return Math.round(alpha * ALPHA_SCALE);
 }
 
-function formatAlpha(alpha) {
-  const rounded = fixed(alpha, 2);
-  return alphaKey(alpha) === alphaKey(Number(rounded)) ? rounded : fixed(alpha, 4);
-}
-
 function fitStatus(row) {
   if (!row.valid || row.status === 'error') return 'error';
   return row.status === 'warning' ? 'warning' : 'ok';
@@ -598,7 +594,7 @@ const alertGroups = computed(() => {
     const m = curve.meta || {};
     const label = Number.isFinite(m.heatingRate)
       ? (m.name ? `${m.name}（${m.heatingRate} K/min）` : `${m.heatingRate} K/min`)
-      : (m.name || `炉次 ${idx + 1}`);
+      : (m.name || `实验数据 ${idx + 1}`);
     add('error', label, curve.errors);
     add('warning', label, curve.warnings);
   });
@@ -611,7 +607,11 @@ const alertGroups = computed(() => {
     }
     if (!msgs.size && st === 'error') msgs.add('未得到有效的 FWO 拟合。');
     if (!msgs.size && st === 'warning') msgs.add('此拟合点需要复核。');
-    if (msgs.size) add(st === 'error' ? 'error' : 'warning', `α = ${row.alpha}`, [...msgs], '，');
+    if (msgs.size) {
+      const source = `α = ${row.alpha}`;
+      add(st === 'error' ? 'error' : 'warning', source, [...msgs], '，');
+      for (const msg of msgs) entries.get(`${source}，${msg}`).source = `α = ${formatAlpha(row.alpha)}`;
+    }
   }
   add('error', '全局', result.errors, '');
   add('warning', '全局', result.warnings, '');
@@ -654,7 +654,7 @@ const fwoSlice = computed(() => {
   const pageCount = Math.max(1, Math.ceil(total / PAGE_SIZE));
   const safePage = Math.max(0, Math.min(tablePage.value, pageCount - 1));
   const start = safePage * PAGE_SIZE;
-  const labels = { ok: '正常', warning: '预警', error: '异常' };
+  const labels = { ok: '正常', warning: '预警', error: '错误' };
   const items = rows.slice(start, start + PAGE_SIZE).map((row, idx) => {
     const status = fitStatus(row);
     const msgs = new Set(row.warnings || []);
@@ -670,7 +670,7 @@ const fwoSlice = computed(() => {
     });
     return {
       rowIndex: start + idx,
-      alpha: fixed(row.alpha, 2),
+      alpha: formatAlpha(row.alpha),
       exactAlpha: formatAlpha(row.alpha),
       ea: fixed(row.eaKjMol, 2),
       r2: fixed(row.r2, 4),
@@ -680,7 +680,7 @@ const fwoSlice = computed(() => {
       valid: row.valid === true,
       included: row.included === true,
       status,
-      label: labels[status],
+      label: labels[status] + ' · ' + (row.usedCount == null ? '参与组数未知' : `${row.usedCount}/${row.totalRuns} 组参与`),
       detailTemperatures,
       detailMessages: [...msgs]
     };
@@ -719,7 +719,7 @@ const curveLabels = computed(() => {
     if (Number.isFinite(m.heatingRate)) {
       return m.name ? `${m.name}（${m.heatingRate} K/min）` : `${m.heatingRate} K/min`;
     }
-    return m.name || `炉次 ${idx + 1}`;
+    return m.name || `实验数据 ${idx + 1}`;
   });
 });
 
@@ -842,7 +842,7 @@ function onToggleAlpha(rowIndex, included) {
   const exp = experiment.value;
   const row = exp && exp.result && exp.result.rows && exp.result.rows[rowIndex];
   if (!row || !row.valid || included === row.included) return;
-  const excluded = ((exp.config && exp.config.excludedAlphas) || [])
+  const excluded = [...new Set([...(exp.config?.excludedAlphas || []), ...exp.result.rows.filter(r => r.valid && !r.included).map(r => r.alpha)])]
     .filter(a => alphaKey(a) !== alphaKey(row.alpha));
   if (!included) excluded.push(row.alpha);
   applyExclusions(excluded);

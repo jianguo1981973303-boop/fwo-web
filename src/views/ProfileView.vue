@@ -12,7 +12,7 @@
           <button
             type="button"
             class="btn-hero"
-            :disabled="savedCount === 0 || backingUp"
+            :disabled="backingUp"
             @click="onExportBackup"
           >
             {{ backingUp ? '正在导出…' : '导出全部备份 (.json)' }}
@@ -25,6 +25,7 @@
           >
             {{ restoring ? '正在恢复…' : '从备份恢复 (.json)' }}
           </button>
+          <button v-if="retryEntries.length" class="btn-hero" :disabled="restoring" @click="restore(null)">仅重试 {{ retryEntries.length }} 份写入失败的实验</button>
           <input
             ref="backupInput"
             type="file"
@@ -35,7 +36,9 @@
         </div>
       </div>
 
-      <div class="profile-storage">
+      <p>恢复会为每份实验创建新副本；再次选择同一文件会再创建一份。</p>
+      <div v-if="historyError" role="alert">{{ historyError }} <button class="btn-secondary" @click="refreshHistory">重新读取</button></div>
+      <div v-else class="profile-storage">
         <div class="row-between">
           <span class="profile-storage-summary tabular">
             已保存 {{ savedCount }} 份实验 · 占用 {{ formattedSize }} / 估算配额 {{ formattedQuota }}
@@ -125,7 +128,7 @@
       </article>
     </section>
 
-    <section v-else class="card profile-empty">
+    <section v-else-if="!historyError" class="card profile-empty">
       <div class="profile-empty-title">
         {{ savedCount ? '没有符合筛选条件的实验' : '还没有保存的实验' }}
       </div>
@@ -162,7 +165,7 @@
         <div class="profile-help-topic">
           <h4>首尾点的 R² &lt; 0.95 怎么处理</h4>
           <p>
-            先检查原始曲线基线、温度单位和各炉次覆盖温区。若确认边界噪声或多次穿越影响拟合，可在「计算结果 → 数据表格 → FWO 活化能」最左侧取消勾选对应 α 点，实时查看更新后的均值与活化能曲线。
+            先检查原始曲线基线、温度单位和各组实验数据覆盖温区。若确认边界噪声或多次穿越影响拟合，可在「计算结果 → 数据表格 → FWO 活化能」最左侧取消勾选对应 α 点，实时查看更新后的均值与活化能曲线。
           </p>
         </div>
 
@@ -188,6 +191,7 @@
 import { computed, onMounted, ref, watch } from 'vue';
 import { appStore, navigateTab, notifyHistoryChanged, showModal, showToast } from '../state/appStore.js';
 import {
+  collectHistoryBackup, restoreBackupEntries,
   deleteExperiment,
   exportHistoryBackup,
   getStorageUsageInfo,
@@ -213,6 +217,8 @@ const helpOpen = ref(false);
 const backingUp = ref(false);
 const restoring = ref(false);
 const backupInput = ref(null);
+const retryEntries = ref([]);
+const historyError = ref('');
 
 function formatSavedAt(value) {
   if (!value) return '—';
@@ -246,8 +252,14 @@ const visibleExperiments = computed(() => {
 });
 
 async function refreshHistory() {
-  experiments.value = await listExperiments();
-  const usage = await getStorageUsageInfo();
+  try {
+    experiments.value = await listExperiments({ strict: true });
+    historyError.value = '';
+  } catch {
+    historyError.value = '历史实验索引读取失败。';
+    return;
+  }
+  const usage = await getStorageUsageInfo(experiments.value);
   savedCount.value = usage.count;
   formattedSize.value = usage.formattedSize;
   formattedQuota.value = usage.formattedQuota;
@@ -298,10 +310,16 @@ async function onExportBackup() {
   if (backingUp.value) return;
   backingUp.value = true;
   try {
-    const res = await exportHistoryBackup();
+    const snapshot = await collectHistoryBackup();
+    if (snapshot.failed.length && snapshot.experiments.length) {
+      const answer = await showModal({ title: '部分实验无法备份', showCancel: true, confirmText: '导出部分备份',
+        content: `可读 ${snapshot.experiments.length} 份，失败 ${snapshot.failed.length} 份：${snapshot.failed.join('、')}。导出可读实验？` });
+      if (!answer.confirm) return;
+    }
+    const res = await exportHistoryBackup(snapshot, true);
     showToast(`已导出 ${res.count} 份实验备份`, 'success');
   } catch (error) {
-    showToast('导出备份失败，请重试', 'error');
+    showModal({ title: '未导出备份', content: error.message });
   } finally {
     backingUp.value = false;
   }
@@ -317,17 +335,21 @@ function triggerBackupImport() {
 async function onBackupFileSelected(event) {
   const file = event.target.files && event.target.files[0];
   if (!file) return;
+  await restore(file);
+}
+
+async function restore(file) {
+  if (restoring.value) return;
   restoring.value = true;
   try {
-    const res = await importHistoryBackup(file);
-    if (!res.ok) {
-      showModal({ title: '恢复备份失败', content: res.error });
-      return;
+    const res = file ? await importHistoryBackup(file) : await restoreBackupEntries(retryEntries.value);
+    if (res.failedEntries) retryEntries.value = res.failedEntries;
+    if (res.imported) {
+      await refreshHistory();
+      notifyHistoryChanged();
     }
-    await refreshHistory();
-    notifyHistoryChanged();
-    const skippedNote = res.skipped ? `，跳过 ${res.skipped} 条无效记录` : '';
-    showToast(`成功恢复 ${res.imported} 份实验${skippedNote}`, 'success');
+    if (res.error) showModal({ title: `已恢复 ${res.imported || 0} 份实验`, content: res.error });
+    else showToast(`成功恢复 ${res.imported} 份实验`, 'success');
   } finally {
     restoring.value = false;
   }

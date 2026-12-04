@@ -1,4 +1,4 @@
-import { guessHeatingRateFromFileName, parseTextTable } from './fileParser.js';
+import { guessHeatingRateFromFileName, hasNumericRows, parseTextTable } from './fileParser.js';
 
 function getXlsx() {
   if (typeof globalThis !== 'undefined' && globalThis.XLSX) {
@@ -61,7 +61,7 @@ async function readExcelFileFromBrowser(fileOrBytes, fileName, sheetName) {
 
     const rows = readSheetRows(XLSX, workbook.Sheets[activeSheetName]);
     return {
-      ...parseTextTable(rows, name),
+      ...parseTextTable(rows, name, { layoutPreviewRows: rows.length }),
       sheetNames,
       activeSheetName,
       rawBytes: bytes
@@ -71,18 +71,16 @@ async function readExcelFileFromBrowser(fileOrBytes, fileName, sheetName) {
   }
 }
 
-function buildWorkbookId(name, bytes) {
+async function buildWorkbookId(name, bytes) {
+  if (globalThis.crypto?.subtle) {
+    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+    return 'sha256:' + Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('');
+  }
   let hash = 0x811c9dc5;
   for (let index = 0; index < bytes.length; index++) {
     hash = Math.imul(hash ^ bytes[index], 0x01000193);
   }
   return `${name}:${bytes.byteLength}:${(hash >>> 0).toString(16).padStart(8, '0')}`;
-}
-
-function isFiniteNumericCell(cell) {
-  const value = cell.trim();
-  const decimalNumber = /^[+-]?(?:\d+(?:\.\d*|,\d+)?|[.,]\d+)(?:e[+-]?\d+)?$/i;
-  return decimalNumber.test(value) && Number.isFinite(Number(value.replace(',', '.')));
 }
 
 function guessExcelHeatingRate(sheetName, fileName) {
@@ -105,16 +103,17 @@ export async function inspectExcelWorkbook(fileOrBytes, fileName, options = {}) 
     const bytes = await toBytes(fileOrBytes);
     assertXlsxZip(bytes);
 
-    const workbook = XLSX.read(bytes, { type: 'array', sheetRows: previewRows, cellDates: true, cellText: false, nodim: true });
-    const sheetNames = workbook.SheetNames || [];
+    const readOptions = { type: 'array', sheetRows: previewRows, cellDates: true, cellText: false, nodim: true };
+    if (options.sheetNames) readOptions.sheets = options.sheetNames;
+    const workbook = XLSX.read(bytes, readOptions);
+    const sheetNames = options.sheetNames ?? workbook.SheetNames ?? [];
     if (!sheetNames.length) throw new Error('文件中没有工作表。');
 
     const sheets = Array.from(sheetNames, sheetName => {
       const rows = readSheetRows(XLSX, workbook.Sheets[sheetName]);
-      const { headers, suggestedDataStartRow } = parseTextTable(rows, name);
+      const { headers, suggestedDataStartRow } = parseTextTable(rows, name, { layoutPreviewRows: previewRows });
       const startIndex = Math.max(0, suggestedDataStartRow - 1);
-      const numericRowCount = rows.slice(startIndex).filter(row => row.filter(isFiniteNumericCell).length >= 2).length;
-      const hasNumericData = numericRowCount >= 5;
+      const hasNumericData = hasNumericRows(rows, startIndex);
       let suggestion;
       if (hasNumericData) {
         suggestion = typeof options.rateResolver === 'function'
@@ -133,7 +132,7 @@ export async function inspectExcelWorkbook(fileOrBytes, fileName, options = {}) 
       };
     });
 
-    return { workbookId: buildWorkbookId(name, bytes), fileName: name, rawBytes: bytes, sheets };
+    return { workbookId: options.workbookId ?? await buildWorkbookId(name, bytes), fileName: name, rawBytes: bytes, sheets };
   } catch (error) {
     throw excelReadError(name, error);
   }
@@ -171,7 +170,7 @@ export async function readExcelSheetsBatch(rawBytes, fileName, sheetNames) {
     return requestedSheetNames.map(sheetName => {
       const rows = readSheetRows(XLSX, worksheets[sheetName]);
       return {
-        ...parseTextTable(rows, name),
+        ...parseTextTable(rows, name, { layoutPreviewRows: rows.length }),
         sheetNames: allSheetNames,
         activeSheetName: sheetName,
         rawBytes: bytes

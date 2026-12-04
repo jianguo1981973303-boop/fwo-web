@@ -1,3 +1,5 @@
+import { adaptWebResult } from './webResult.js';
+import { backupRecordError } from './backupValidation.js';
 import { triggerBrowserDownload } from './exporter.js';
 
 const DB_NAME = 'tga_fwo_web_db';
@@ -109,7 +111,6 @@ function reqPromise(request) {
 function txDone(tx) {
   return new Promise((resolve, reject) => {
     tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error || new Error('本地存储事务写入失败。'));
     tx.onabort = () => reject(tx.error || new Error('本地存储事务已中止。'));
   });
 }
@@ -126,7 +127,7 @@ function createExperimentId(existingIds, now) {
   return id;
 }
 
-async function listExperiments() {
+async function listExperiments({ strict = false } = {}) {
   try {
     const db = await openDb();
     let items;
@@ -134,13 +135,14 @@ async function listExperiments() {
       items = [...memoryIndex.values()];
     } else {
       const tx = db.transaction(STORE_INDEX, 'readonly');
-      items = await reqPromise(tx.objectStore(STORE_INDEX).getAll());
+      [items] = await Promise.all([reqPromise(tx.objectStore(STORE_INDEX).getAll()), txDone(tx)]);
     }
     return (items || [])
       .filter(item => item && isValidId(item.id))
       .map(item => toIndexItem(item, item.sizeBytes))
       .sort((a, b) => new Date(b.updatedAt || 0) - new Date(a.updatedAt || 0));
   } catch (error) {
+    if (strict) throw error;
     console.warn('读取历史实验列表失败', error);
     return [];
   }
@@ -165,6 +167,8 @@ async function loadExperimentDetail(id) {
       return { ok: false, error: '这份实验数据已损坏，无法打开。' };
     }
     data.id = id;
+    data.result = adaptWebResult(data.result, data.config, data.result.heatingRates ?? data.meta.heatingRates ?? data.runs.map(r => r.heatingRate));
+    data.config = data.result.config ?? data.config;
     return { ok: true, data };
   } catch (error) {
     return { ok: false, error: '读取实验详情失败，请重试。' };
@@ -181,11 +185,11 @@ async function saveExperiment(experimentBundle, options = { asNew: false }) {
   if (!asNew && !isValidId(originalId)) return { ok: false, error: '实验编号无效。' };
 
   try {
-    const existingList = await listExperiments();
+    const db = await openDb();
+    const existingList = asNew ? [] : await listExperiments({ strict: true });
     const existingIds = new Set(existingList.map(item => item.id));
     const now = Date.now();
-    const id = asNew ? createExperimentId(existingIds, now) : originalId;
-    const previous = existingList.find(item => item.id === id);
+    const previous = existingList.find(item => item.id === originalId);
     const updatedAt = options && options.preserveTimestamps && toIsoDate(originalMeta.updatedAt)
       ? toIsoDate(originalMeta.updatedAt)
       : new Date(now).toISOString();
@@ -201,32 +205,47 @@ async function saveExperiment(experimentBundle, options = { asNew: false }) {
     const isSimulated = originalMeta.isSimulated === true || result.isSimulated === true;
     const meta = { ...originalMeta, createdAt, updatedAt, heatingRates, isSimulated };
     const { meanEa, meanR2, validCount, totalCount } = result.summary || {};
-    const bundleToStore = { ...experimentBundle, id, meta };
-    const itemPreview = toIndexItem({ ...meta, id, meanEa, meanR2, validCount, totalCount }, 0);
+    const itemPreview = toIndexItem(meta);
     Object.assign(meta, {
       title: itemPreview.title,
       sampleName: itemPreview.sampleName,
       mixRatio: itemPreview.mixRatio
     });
-    const payload = JSON.stringify(bundleToStore);
-    const sizeBytes = utf8ByteLength(payload);
-    const indexItem = toIndexItem({ ...meta, id, meanEa, meanR2, validCount, totalCount }, sizeBytes);
-
-    const db = await openDb();
-    if (!db) {
-      memoryIndex.set(id, indexItem);
-      memoryDetail.set(id, { id, payload, sizeBytes });
-    } else {
-      const tx = db.transaction([STORE_INDEX, STORE_DETAIL], 'readwrite');
-      tx.objectStore(STORE_INDEX).put(indexItem);
-      tx.objectStore(STORE_DETAIL).put({ id, payload, sizeBytes });
-      await txDone(tx);
+    while (true) {
+      const id = asNew ? createExperimentId(existingIds, now) : originalId;
+      const payload = JSON.stringify({ ...experimentBundle, id, meta });
+      const sizeBytes = utf8ByteLength(payload);
+      const item = toIndexItem({ ...meta, id, meanEa, meanR2, validCount, totalCount }, sizeBytes);
+      const detail = { id, payload, sizeBytes };
+      if (!db) {
+        if (asNew && (memoryIndex.has(id) || memoryDetail.has(id))) {
+          existingIds.add(id);
+          continue;
+        }
+        memoryIndex.set(id, item);
+        memoryDetail.set(id, detail);
+      } else {
+        const tx = db.transaction([STORE_INDEX, STORE_DETAIL], 'readwrite');
+        const method = asNew ? 'add' : 'put';
+        const completion = txDone(tx);
+        try {
+          tx.objectStore(STORE_INDEX)[method](item);
+          tx.objectStore(STORE_DETAIL)[method](detail);
+          await completion;
+        } catch (error) {
+          try { tx.abort(); } catch { /* 已结束 */ }
+          await completion.catch(() => {});
+          if (!asNew || error.name !== 'ConstraintError') throw error;
+          existingIds.add(id);
+          continue;
+        }
+      }
+      return { ok: true, id, meta };
     }
-    return { ok: true, id, meta };
   } catch (error) {
     const message = error && (error.message || String(error));
     if (error && (error.name === 'QuotaExceededError' || /quota|space/i.test(message))) {
-      return { ok: false, error: '浏览器本地存储空间不足，请导出备份并清理部分旧记录后重试。' };
+      return { ok: false, code: 'quota', error: '浏览器本地存储空间不足，请导出备份并清理部分旧记录后重试。' };
     }
     return { ok: false, error: '保存实验失败，请检查浏览器本地存储权限后重试。' };
   }
@@ -251,8 +270,8 @@ async function deleteExperiment(id) {
   }
 }
 
-async function getStorageUsageInfo() {
-  const items = await listExperiments();
+async function getStorageUsageInfo(list) {
+  const items = list ?? await listExperiments();
   const totalBytes = items.reduce((sum, item) => sum + (item.sizeBytes || 0), 0);
   let quotaBytes = 200 * MB;
   if (typeof navigator !== 'undefined' && navigator.storage && typeof navigator.storage.estimate === 'function') {
@@ -277,32 +296,60 @@ async function getStorageUsageInfo() {
 /**
  * 将全部本地历史实验打包导出为 JSON 备份文件，防止清理浏览器缓存导致科研数据丢失。
  */
-async function buildHistoryBackupJson() {
-  const list = await listExperiments();
-  const experiments = [];
-  for (const item of list) {
-    const detail = await loadExperimentDetail(item.id);
-    if (detail.ok && detail.data) experiments.push(detail.data);
+export async function collectHistoryBackup() {
+  let indexes, details;
+  try {
+    const db = await openDb();
+    if (db) {
+      const tx = db.transaction([STORE_INDEX, STORE_DETAIL], 'readonly');
+      [indexes, details] = await Promise.all([
+        reqPromise(tx.objectStore(STORE_INDEX).getAll()),
+        reqPromise(tx.objectStore(STORE_DETAIL).getAll()), txDone(tx)
+      ]);
+    } else {
+      indexes = [...memoryIndex.values()];
+      details = [...memoryDetail.values()];
+    }
+  } catch {
+    throw new Error('读取实验索引或备份事务失败，请重试。');
   }
-  return JSON.stringify({
-    format: 'tga-fwo-backup',
-    version: 1,
-    exportedAt: new Date().toISOString(),
-    count: experiments.length,
-    experiments
-  }, null, 2);
+  const experiments = [];
+  const failed = [];
+  const byId = new Map(details.map(d => [d.id, d]));
+  for (const item of indexes) {
+    try {
+      const record = JSON.parse(byId.get(item.id)?.payload);
+      if (backupRecordError(record)) throw new Error();
+      experiments.push({ ...record, id: item.id });
+    } catch {
+      failed.push(item.title || item.id);
+    }
+    byId.delete(item.id);
+  }
+  failed.push(...byId.keys());
+  return { experiments, failed };
 }
 
-async function exportHistoryBackup() {
-  const json = await buildHistoryBackupJson();
-  const parsed = JSON.parse(json);
-  const date = new Date();
-  const pad = n => String(n).padStart(2, '0');
-  const stamp = `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}_${pad(date.getHours())}${pad(date.getMinutes())}`;
-  const fileName = `FWO_历史实验备份_${stamp}.json`;
-  const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
-  triggerBrowserDownload(blob, fileName);
-  return { ok: true, count: parsed.count, fileName };
+function serializeBackup({ experiments }) {
+  return JSON.stringify({ format: 'tga-fwo-backup', version: 1, exportedAt: new Date().toISOString(),
+    count: experiments.length, experiments });
+}
+
+async function buildHistoryBackupJson() {
+  const snapshot = await collectHistoryBackup();
+  if (snapshot.failed.length) throw new Error('有实验详情缺失或损坏，请在历史页确认部分备份。');
+  return serializeBackup(snapshot);
+}
+
+async function exportHistoryBackup(snapshot, allowPartial = false) {
+  snapshot ??= await collectHistoryBackup();
+  if (!snapshot.experiments.length) throw new Error(snapshot.failed.length
+    ? '所有实验详情均无法读取：' + snapshot.failed.join('、') : '实验库为空。');
+  if (snapshot.failed.length && !allowPartial) throw new Error('请确认导出可读的实验。');
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const fileName = `FWO_${snapshot.failed.length ? '部分备份' : '历史实验备份'}_${stamp}.json`;
+  triggerBrowserDownload(new Blob([serializeBackup(snapshot)], { type: 'application/json;charset=utf-8' }), fileName);
+  return { ok: true, count: snapshot.experiments.length, fileName };
 }
 
 async function importHistoryBackup(input) {
@@ -328,30 +375,41 @@ async function importHistoryBackup(input) {
 
   // 兼容备份包格式与单条实验 JSON
   let candidates = [];
+  if (parsed?.version !== undefined && parsed.version !== 1) return { ok: false, error: '备份版本不受支持。' };
   if (parsed && parsed.format === 'tga-fwo-backup' && Array.isArray(parsed.experiments)) {
+    if (parsed.version !== 1) return { ok: false, error: '备份包缺少版本号。' };
+    if (parsed.count !== undefined && parsed.count !== parsed.experiments.length) return { ok: false, error: '备份声明条数与实际条数不符。' };
     candidates = parsed.experiments;
-  } else if (isExperimentBundle(parsed)) {
+  } else if (!parsed?.format && isExperimentBundle(parsed)) {
     candidates = [parsed];
   } else {
     return { ok: false, error: '未识别到有效的 FWO 实验备份数据。' };
   }
 
+  return restoreBackupEntries(candidates);
+}
+
+export async function restoreBackupEntries(candidates) {
   let imported = 0;
-  let skipped = 0;
-  for (const entry of candidates) {
-    if (!isExperimentBundle(entry)) {
-      skipped += 1;
+  const invalid = [];
+  const failedEntries = [];
+  const writeErrors = [];
+  for (const [i, entry] of candidates.entries()) {
+    const reason = backupRecordError(entry);
+    const label = cleanLabel(entry?.meta?.title) || `第 ${i + 1} 条`;
+    if (reason) {
+      invalid.push(`${label}：${reason}`);
       continue;
     }
     const saved = await saveExperiment(entry, { asNew: true, preserveTimestamps: true });
-    if (saved.ok) imported += 1;
-    else skipped += 1;
+    if (saved.ok) imported++;
+    else {
+      failedEntries.push(entry);
+      writeErrors.push(`${label}：${saved.error}`);
+    }
   }
-
-  if (imported === 0) {
-    return { ok: false, error: '备份中没有可恢复的有效实验记录。' };
-  }
-  return { ok: true, imported, skipped };
+  return { ok: imported > 0, imported, skipped: invalid.length + failedEntries.length, invalid, failedEntries,
+    writeErrors, error: [...invalid, ...writeErrors].join('\n') || (imported ? '' : '备份中没有实验记录。') };
 }
 
 function clearMemoryStorageForTest() {

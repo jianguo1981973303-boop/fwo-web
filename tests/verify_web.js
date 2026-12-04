@@ -1,3 +1,5 @@
+import { reviewRate } from '../src/utils/importRates.js';
+import { adaptWebResult, formatAlpha } from '../src/utils/webResult.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -287,6 +289,89 @@ await runTest('6. 中文仪器工作簿预览、选表、列映射与 FWO 端到
   assert.equal(result.ok, true);
   assert.equal(result.summary.validCount, 17);
   assert.ok(Math.abs(result.summary.meanEa - 153.87) < 0.02);
+});
+
+await runTest('7. UTF-16 四种格式完整保留末值 42，截断拒绝读取', async () => {
+  const input = '温度,质量\n30,90\n40,78\n50,68\n60,55\n70,42';
+  for (const bom of [true, false]) {
+    for (const be of [true, false]) {
+      const bytes = Buffer.from((bom ? '\uFEFF' : '') + input, 'utf16le');
+      if (be) bytes.swap16();
+      const table = await readTextFileFromBrowser(bytes, '仪器.csv');
+      assert.deepEqual(extractPointsFromTable(table.rows, { startRow: 2 }).rawPoints, [
+        {temp:30,mass:90}, {temp:40,mass:78}, {temp:50,mass:68}, {temp:60,mass:55}, {temp:70,mass:42}
+      ]);
+      await assert.rejects(readTextFileFromBrowser(bytes.subarray(0, -1), '仪器.csv'), /截断|损坏/);
+    }
+  }
+});
+
+await runTest('8. 完整表估算复核预览，保留手填，名称冲突可追溯', async () => {
+  const headers = ['Time(min)', 'Temperature(C)', 'Mass(mg)'];
+  const rows = Array.from({ length: 900 }, (_, i) => [i, 30 + Math.min(i, 120) * 5 + Math.max(0, i - 120) * 20, 1800 - i]);
+  const table = { rows, headers, fileName: 'sample.xlsx', activeSheetName: 'curve' };
+  const mapping = {startRow: 1, tempColIndex: 1};
+  const preview = { rateSource: 'estimated', suggestedRate: 5 };
+  assert.equal(reviewRate(table, mapping, preview).rateText, '');
+  assert.match(reviewRate(table, mapping, preview).rateNote, /5.*20/);
+  assert.deepEqual(reviewRate(table, mapping, preview, '8').suggestion, {rate:20,source:'estimated'});
+  const differentTemperatures = { ...table, headers: ['Time(min)', 'Program Temp(C)', 'Sample Temp(C)'],
+    rows: Array.from({length: 100}, (_, i) => [i, 40 + 5 * i, 40 + 2 * i]) };
+  assert.equal(reviewRate(differentTemperatures, mapping).rateText, '5');
+  assert.equal(reviewRate(differentTemperatures, {startRow:1,tempColIndex:2,tempColumnEdited:true}).rateText, '2');
+  const conflict = reviewRate({...table, fileName:'test_5Kmin.xlsx', activeSheetName:'test_15Kmin'}, mapping);
+  assert.equal(conflict.rateText, '15');
+  assert.match(conflict.rateNote, /15.*5/);
+});
+
+await runTest('9. 炉数状态、未知证据、细步长标签和汇总导出一致', async () => {
+  const mock = getMockExperiment();
+  const base = runFwoPipeline(mock.runs, {alphaMin:0.101, alphaMax:0.104, alphaStep:0.001});
+  const rows = base.rows.map((r, i) => ({ ...r, included: i !== 1,
+    fitPoints: i === 3 ? undefined : r.fitPoints.slice(i), temperaturesK: i === 3 ? undefined : r.temperaturesK }));
+  const raw = {...base, rows};
+  const res = adaptWebResult(raw);
+  assert.deepEqual(res.rows.map(r => [r.usedCount, r.status, r.included]), [[4,'ok',true],[3,'warning',false],[2,'error',false],[null,'ok',true]]);
+  assert.deepEqual(adaptWebResult(res), res);
+  const placeholders = base.heatingRates.map(heatingRate => ({ heatingRate }));
+  const legacy = { ...base.rows[0], fitPoints: undefined, temperaturesK: placeholders };
+  const oldRow = adaptWebResult({ ...base, rows: [legacy] }).rows[0];
+  assert.equal(oldRow.usedCount, null);
+  assert.equal(oldRow.included, true);
+  assert.equal(oldRow.valid, true);
+  assert.deepEqual(res.rows.map(r => formatAlpha(r.alpha)), ['0.101','0.102','0.103','0.104']);
+  const table = buildSummaryRows(getExportData({...mock, result:raw}));
+  assert.deepEqual(table.slice(-4).map(r => r.slice(-2)), [[4,4],[3,4],[2,4],['','']]);
+  assert.deepEqual(buildFwoOverviewChartConfig({...mock,result:res}, [0.101]).series.map(s => s.points.length), [4,2]);
+});
+
+await runTest('10. 备份兼容、计数校验、全剔除与并发新建碰撞', async () => {
+  clearMemoryStorageForTest();
+  const mock = getMockExperiment();
+  const result = runFwoPipeline(mock.runs, mock.config);
+  const bundle = { ...mock, result };
+  const allOut = summarizeFwoResults(result.rows, result.alphaList);
+  const excluded = {...bundle, config:{...mock.config,excludedAlphas:result.alphaList}, result:{...result,...allOut}};
+  const mixed = {format:'tga-fwo-backup',version:1,count:2,experiments:[excluded,{...bundle,result:{...result,rows:[null]}}]};
+  const res = await importHistoryBackup(JSON.stringify(mixed));
+  assert.equal(res.imported, 1); assert.equal(res.invalid.length, 1);
+  assert.match((await importHistoryBackup(JSON.stringify({...mixed,version:2}))).error, /版本/);
+  assert.match((await importHistoryBackup(JSON.stringify({...mixed,count:3}))).error, /条数/);
+  assert.equal((await importHistoryBackup(JSON.stringify(bundle))).imported, 1);
+  const invalid = await importHistoryBackup(JSON.stringify({...bundle,result:{...result,summary:{...result.summary,includedCount:0}}}));
+  assert.equal(invalid.invalid.length, 1);
+  const withFailure = structuredClone(bundle);
+  Object.assign(withFailure.result.rows[0], {valid:false, included:false, status:'error', eaKjMol:-3});
+  Object.assign(withFailure.result, summarizeFwoResults(withFailure.result.rows));
+  assert.equal((await importHistoryBackup(JSON.stringify(withFailure))).imported,1);
+  const clock = Date.now, random = Math.random;
+  try {
+    Date.now = () => 1337; Math.random = () => 0;
+    const writes = await Promise.all([saveExperiment(bundle), saveExperiment(bundle)]);
+    assert.ok(writes.every(w => w.ok)); assert.notEqual(writes[0].id,writes[1].id);
+  } finally { Date.now = clock; Math.random = random; }
+  assert.equal((await listExperiments()).length,5);
+  clearMemoryStorageForTest();
 });
 
 console.log(`\nWEB 适配层验收完成：${passed} 项 PASS，${failed} 项 FAIL。`);

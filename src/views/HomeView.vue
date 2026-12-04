@@ -108,7 +108,7 @@ const workflowSteps = ['导入数据', '数据体检', '参数设置', 'FWO 计�
 const actions = [
   { id: 'new', icon: '+', title: '新建实验', detail: '从空白草稿开始，支持手动录入或拖入文件' },
   { id: 'import', icon: '↓', title: '导入数据', detail: '批量导入 CSV / TXT / XLSX，自动识别 UTF-8 与 GBK' },
-  { id: 'mock', icon: 'β', title: '模拟数据体验', detail: '一键载入 4 炉一级反应模拟曲线体验完整流程' },
+  { id: 'mock', icon: 'β', title: '模拟数据体验', detail: '一键载入 4 组一级反应模拟实验数据体验完整流程' },
   { id: 'history', icon: '↺', title: '历史实验', detail: '查看本机保存的实验记录与 JSON 备份恢复' }
 ];
 

@@ -37,7 +37,7 @@ function simulateRun(heatingRate) {
 
   return {
     id: `simulated-${heatingRate}`,
-    name: `模拟炉次 ${heatingRate} K/min`,
+    name: `模拟实验数据 ${heatingRate} K/min`,
     heatingRate,
     tempUnit: 'C',
     massType: 'mass_mg',

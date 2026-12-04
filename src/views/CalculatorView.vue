@@ -23,14 +23,14 @@
       </button>
     </nav>
 
-    <!-- 第 1 步：导入炉次数据 -->
+    <!-- 第 1 步：导入实验数据 -->
     <template v-if="step === 1">
       <div class="calc-step1-grid">
         <section class="card stack">
           <div>
-            <h2 class="card-title">导入炉次数据</h2>
+            <h2 class="card-title">导入实验数据</h2>
             <p class="muted" style="margin: 4px 0 0">
-              支持 CSV、TXT、XLSX，可一次选择或拖入多个文件；自动识别 UTF-8 与 GBK/GB18030 编码。
+              支持 CSV、TXT、XLSX，可一次选择或拖入多个文件；自动识别 UTF-8、UTF-16 与 GBK/GB18030 编码。
             </p>
           </div>
 
@@ -61,7 +61,7 @@
 
           <div class="calc-import-btns">
             <button type="button" class="btn-secondary" :disabled="importing" @click="manualOpen = !manualOpen">
-              {{ manualOpen ? '收起手动录入' : '手动录入一炉' }}
+              {{ manualOpen ? '收起手动录入' : '手动录入一组实验数据' }}
             </button>
             <button type="button" class="btn-demo" :disabled="importing" @click="loadMock">
               一键载入模拟演示数据
@@ -74,7 +74,7 @@
 
           <!-- 手动录入面板 -->
           <div v-if="manualOpen" class="manual-box stack-sm">
-            <h3 class="manual-title">手动录入一炉</h3>
+            <h3 class="manual-title">手动录入一组实验数据</h3>
             <div class="calc-form-row">
               <div class="field">
                 <label class="field-label">升温速率 β（K/min）</label>
@@ -131,15 +131,15 @@
             </div>
             <div v-if="manualError" class="alert-box alert-error">{{ manualError }}</div>
             <button type="button" class="btn-primary" :disabled="importing" @click="addManualRun">
-              添加此炉次
+              添加此组数据
             </button>
           </div>
         </section>
 
         <section class="card stack">
           <div class="row-between">
-            <h2 class="card-title">已添加炉次</h2>
-            <span class="badge-ok tabular">{{ runs.length }} 炉</span>
+            <h2 class="card-title">已添加实验数据</h2>
+            <span class="badge-ok tabular">{{ runs.length }} 组</span>
           </div>
 
           <div v-if="!runs.length" class="muted" style="padding: 18px 0">
@@ -157,6 +157,7 @@
               </div>
               <span class="muted tabular">{{ runRowCount(run) }} 行</span>
             </div>
+            <div v-if="run.rateNote" class="alert-box alert-warning">{{ run.rateNote }}</div>
             <div class="calc-run-controls">
               <div class="field" style="flex: 1">
                 <label class="field-label calc-rate-label">
@@ -226,6 +227,16 @@
             <div class="muted" style="margin-top: 4px; word-break: break-all">{{ activeCheck.name }}</div>
           </div>
 
+          <TempRangeFields v-model:enabled="form.useTempRange" v-model:min="form.minC" v-model:max="form.maxC" />
+          <label class="field">升温速率 β（K/min） · {{ rateSourceLabels[activeRun.rateSource] || '待填写' }}
+            <input v-model="activeRun.rateText" class="input tabular" inputmode="decimal" :disabled="sheetLoading" @input="onRateEdited(activeRun)">
+          </label>
+          <p v-if="activeRun.rateNote" class="alert-box alert-warning">{{ activeRun.rateNote }}</p>
+          <div v-if="activeRun.suggestion" class="stack-sm">
+            <span>当前手填 {{ activeRun.rateText }}，新表建议 {{ activeRun.suggestion.rate }} K/min（{{ rateSourceLabels[activeRun.suggestion.source] }}）。</span>
+            <button class="btn-secondary" @click="adoptSuggestion(activeRun)">采用新建议</button>
+            <button class="btn-secondary" @click="activeRun.suggestion = null">保留手填值</button>
+          </div>
           <template v-if="activeCheck.isFile">
             <div v-if="activeCheck.sheets.length > 1" class="field">
               <label class="field-label">Excel 工作表</label>
@@ -233,7 +244,7 @@
                 class="select"
                 :value="activeCheck.activeSheetName"
                 :disabled="sheetLoading"
-                @change="onSheetChange($event.target.value)"
+                @change="onSheetChange($event)"
               >
                 <option v-for="sheet in activeCheck.sheets" :key="sheet" :value="sheet">
                   {{ sheet }}
@@ -363,7 +374,7 @@
             :disabled="sheetLoading"
             @click="applyMappingToAll"
           >
-            {{ activeCheck.isFile ? '将当前列与单位配置一键应用到全部炉次' : '将当前单位一键应用到全部炉次' }}
+            {{ activeCheck.isFile ? '将当前列与单位配置一键应用到全部实验数据' : '将当前单位一键应用到全部实验数据' }}
           </button>
         </section>
 
@@ -386,8 +397,8 @@
 
           <div class="calc-metrics">
             <div class="calc-metric">
-              <span class="muted">有效点数</span>
-              <strong class="tabular">{{ activeCheck.validCount }}</strong>
+              <span class="muted">原始有效点数 / 温区使用点数</span>
+              <strong class="tabular">{{ activeCheck.validCount }} / {{ activeCheck.usedCount }}</strong>
             </div>
             <div class="calc-metric">
               <span class="muted">跳过的非数字行</span>
@@ -474,8 +485,9 @@
         <div v-else class="muted">修正上方错误后即可预览转化率。</div>
       </section>
 
+      <p v-if="paramState.rangeError || rateErrors.length" class="alert-box alert-error">{{ [paramState.rangeError, ...rateErrors].filter(Boolean).join(' ') }}</p>
       <div v-if="pendingChecksCount > 0" class="alert-box alert-error">
-        还有 {{ pendingChecksCount }} 炉存在阻断错误，请切换上方炉次标签检查并修正。
+        还有 {{ pendingChecksCount }} 组实验数据存在阻断错误，请切换上方数据标签检查并修正。
       </div>
 
       <div class="calc-nav-footer">
@@ -483,7 +495,7 @@
         <button
           type="button"
           class="btn-primary"
-          :disabled="sheetLoading || pendingChecksCount > 0"
+          :disabled="sheetLoading || pendingChecksCount > 0 || !!paramState.rangeError || rateErrors.length > 0"
           @click="nextStep"
         >
           下一步：设置参数
@@ -536,26 +548,11 @@
             <input v-model="form.r2WarningThreshold" class="input tabular" type="text" inputmode="decimal" />
           </div>
 
-          <div class="temp-range-box">
-            <label class="toggle-line">
-              <input v-model="form.useTempRange" type="checkbox" />
-              <strong>限定计算温度区间</strong>
-            </label>
-            <div v-if="form.useTempRange" class="calc-form-row" style="margin-top: 10px">
-              <div class="field">
-                <label class="field-label">起始温度（℃）</label>
-                <input v-model="form.minC" class="input tabular" type="text" inputmode="decimal" placeholder="如 200" />
-              </div>
-              <div class="field">
-                <label class="field-label">终止温度（℃）</label>
-                <input v-model="form.maxC" class="input tabular" type="text" inputmode="decimal" placeholder="如 600" />
-              </div>
-            </div>
-            <div class="muted" style="margin-top: 6px">仅限定计算温区，绝不修改原始采样数据。</div>
-          </div>
+          <TempRangeFields v-model:enabled="form.useTempRange" v-model:min="form.minC" v-model:max="form.maxC" />
         </section>
       </div>
 
+      <p v-if="pendingChecksCount" class="alert-box alert-error">{{ pendingChecksCount }} 组实验数据在当前温区无法计算，请调整温区或返回数据体检。</p>
       <div v-if="paramState.errors.length" class="alert-box alert-error">
         <div v-for="(err, idx) in paramState.errors" :key="idx">{{ err }}</div>
       </div>
@@ -565,7 +562,7 @@
         <button
           type="button"
           class="btn-primary"
-          :disabled="paramState.errors.length > 0"
+          :disabled="paramState.errors.length > 0 || pendingChecksCount > 0 || rateErrors.length > 0"
           @click="nextStep"
         >
           下一步：开始计算
@@ -579,7 +576,7 @@
         <div>
           <h2 class="card-title">执行 FWO 计算</h2>
           <p class="muted" style="margin: 4px 0 0">
-            使用 {{ runs.length }} 炉数据计算 {{ paramState.alphaCount }} 个转化率点。
+            使用 {{ runs.length }} 组实验数据计算 {{ paramState.alphaCount }} 个转化率点。
           </p>
         </div>
         <button
@@ -676,14 +673,16 @@
               <thead>
                 <tr>
                   <th>α</th>
+                  <th>拟合状态</th>
                   <th v-for="rate in completed.result.heatingRates" :key="rate">
                     β = {{ rate }}
                   </th>
                 </tr>
               </thead>
               <tbody>
-                <tr v-for="row in tempSlice.items" :key="row.alpha">
+                <tr v-for="row in tempSlice.items" :key="row.value">
                   <td><strong>{{ row.alpha }}</strong></td>
+                  <td>{{ row.statusLabel }}</td>
                   <td
                     v-for="cell in row.cells"
                     :key="cell.rate"
@@ -735,6 +734,11 @@
       :existing-run-count="runs.length"
       :existing-keys="existingSheetKeys"
       :loading="pickerLoading"
+      :direct-runs="stagedRuns"
+      :failures="failedFiles"
+      :error="pickerError"
+      @omit-failure="failedFiles.splice($event, 1)"
+      @probe="probeSheets"
       @close="closeSheetPicker"
       @confirm="confirmSheetPicker"
     />
@@ -743,12 +747,15 @@
 
 <script setup>
 import { computed, onMounted, reactive, ref, watch } from 'vue';
+import TempRangeFields from '../components/TempRangeFields.vue';
+import { reviewRate } from '../utils/importRates.js';
+import { adaptWebResult, formatAlpha } from '../utils/webResult.js';
 import ExcelSheetPicker from '../components/ExcelSheetPicker.vue';
 import { processCurveConversion } from '../core/conversion.js';
 import { generateAlphaList } from '../core/interpolation.js';
 import { runFwoPipeline } from '../core/pipeline.js';
 import { getMockExperiment } from '../core/mockData.js';
-import { extractPointsFromTable, readTextFileFromBrowser } from '../utils/fileParser.js';
+import { extractPointsFromTable, hasNumericRows, readTextFileFromBrowser } from '../utils/fileParser.js';
 import { inspectExcelWorkbook, readExcelSheetsBatch } from '../utils/excelAdapter.js';
 import { detectTgaColumns, resolveSheetHeatingRate } from '../utils/tgaHeuristics.js';
 import { appStore, navigateTab, showModal, showToast } from '../state/appStore.js';
@@ -758,7 +765,7 @@ const rateSourceLabels = {
   sheet: 'Sheet名',
   file: '文件名',
   estimated: '自动估算',
-  manual: '手动'
+  manual: '手动', history: '历史记录', simulated: '模拟'
 };
 const PREVIEW_PAGE_SIZE = 15;
 const TEMP_PAGE_SIZE = 30;
@@ -809,16 +816,20 @@ function excelRunName(table, workbookFirst) {
   return workbookFirst ? `${fileName} · ${activeSheetName}` : `${activeSheetName}（${fileName}）`;
 }
 
-function createFileRun(table, { rateText, rateSource, workbookId = null, workbookFirst = false }) {
+function createFileRun(table, { previews = [], manualValue = null, workbookId = null, workbookFirst = false } = {}) {
+  if (!hasNumericRows(table.rows, 0, 1)) {
+    throw new Error(`「${table.fileName}${table.activeSheetName ? ' · ' + table.activeSheetName : ''}」中未找到温度和质量数值行。`);
+  }
   const { columnCount, mapping, suggestedTempUnit, suggestedMassType } = initTableMapping(table);
   const name = workbookId ? excelRunName(table, workbookFirst) : table.fileName;
   const sheetName = table.activeSheetName;
+  const preview = previews.find(sheet => sheet.sheetName === sheetName);
 
   return {
     key: `run-${nextRunKey++}`,
     name,
-    rateText: asText(rateText),
-    rateSource,
+    ...reviewRate(table, mapping, preview, manualValue),
+    preview, previews,
     input: {
       id: `file-${Date.now()}-${nextRunKey}`,
       name,
@@ -839,16 +850,6 @@ function createFileRun(table, { rateText, rateSource, workbookId = null, workboo
   };
 }
 
-function resolveTableRate(table) {
-  return resolveSheetHeatingRate({
-    sheetName: table.activeSheetName,
-    fileName: table.fileName,
-    rows: table.rows,
-    headers: table.headers,
-    startRow: table.suggestedDataStartRow
-  });
-}
-
 function parseManualPoints(text) {
   const rawPoints = [];
   let skippedCount = 0;
@@ -866,7 +867,7 @@ function parseManualPoints(text) {
   return { rawPoints, skippedCount };
 }
 
-function inspectEntry(entry) {
+function extractEntry(entry) {
   const errors = [];
   const warnings = [];
   let rawPoints = [];
@@ -900,26 +901,19 @@ function inspectEntry(entry) {
     skippedCount = entry.manualSkipped || 0;
   }
 
-  let conversion = null;
-  if (!errors.length) {
-    conversion = processCurveConversion({
-      ...entry.input,
-      heatingRate: readNum(entry.rateText),
-      rawPoints
-    });
-    errors.push(...conversion.errors);
-    warnings.push(...conversion.warnings);
-  }
+  return { rawPoints, skippedCount, errors, warnings };
+}
 
+function inspectEntry(entry, extracted, tempRange) {
+  const { rawPoints, skippedCount } = extracted;
+  const conversion = extracted.errors.length ? null : processCurveConversion({
+    ...entry.input, heatingRate: readNum(entry.rateText), rawPoints
+  }, { tempRange });
   return {
-    rawPoints,
-    validCount: rawPoints.length,
-    skippedCount,
-    errors,
-    warnings,
-    conversion,
-    encodingNotice: entry.table ? entry.table.encodingNotice : null,
-    encodingWarning: entry.table ? entry.table.encodingWarning : null
+    rawPoints, skippedCount, validCount: rawPoints.length, conversion,
+    errors: [...extracted.errors, ...(conversion?.errors || [])],
+    warnings: [...extracted.warnings, ...(conversion?.warnings || [])],
+    encodingNotice: entry.table?.encodingNotice, encodingWarning: entry.table?.encodingWarning
   };
 }
 
@@ -933,6 +927,11 @@ const dragOver = ref(false);
 const importing = ref(false);
 const pickerLoading = ref(false);
 const pickerWorkbooks = ref([]);
+const stagedRuns = ref([]);
+const failedFiles = ref([]);
+const pickerError = ref('');
+let draftVersion = 0;
+let pickerVersion = 0;
 const sheetLoading = ref(false);
 const calculating = ref(false);
 const manualOpen = ref(false);
@@ -945,7 +944,6 @@ const completed = ref(null);
 const previewPage = ref(0);
 const tempPage = ref(0);
 const temperatureUnit = ref('K');
-const inspectTick = ref(0);
 
 const manual = reactive({
   rate: '',
@@ -977,7 +975,7 @@ function runRowCount(run) {
 
 const rateErrors = computed(() => {
   const errs = [];
-  if (runs.value.length < 3) errs.push('至少需要添加 3 组不同升温速率的炉次数据。');
+  if (runs.value.length < 3) errs.push('至少需要添加 3 组不同升温速率的实验数据。');
   const seen = new Set();
   let hasInvalid = false;
   let hasDup = false;
@@ -991,16 +989,16 @@ const rateErrors = computed(() => {
       seen.add(rate);
     }
   }
-  if (hasInvalid) errs.push('每炉升温速率 β 必须为大于 0 的有效数字（K/min）。');
-  if (hasDup) errs.push('存在重复的升温速率，各炉次 β 必须互不相同。');
+  if (hasInvalid) errs.push('每组实验数据的升温速率 β 必须为大于 0 的有效数字（K/min）。');
+  if (hasDup) errs.push('存在重复的升温速率，各组实验数据的 β 必须互不相同。');
   return errs;
 });
 
+const extractedRuns = computed(() => new Map(runs.value.map(run => [run.key, extractEntry(run)])));
 const inspections = computed(() => {
-  void inspectTick.value;
   const map = new Map();
   for (const run of runs.value) {
-    map.set(run.key, inspectEntry(run));
+    map.set(run.key, inspectEntry(run, extractedRuns.value.get(run.key), paramState.value.config.tempRange));
   }
   return map;
 });
@@ -1042,6 +1040,7 @@ const activeCheck = computed(() => {
     activeSheetName: run.table ? run.table.activeSheetName || '' : '',
     columns,
     validCount: ins.validCount,
+    usedCount: meta.usedPointCount ?? 0,
     skippedCount: ins.skippedCount,
     m0: formatNum(meta.m0, 4),
     mf: formatNum(meta.mf, 4),
@@ -1101,7 +1100,7 @@ const paramState = computed(() => {
     }
   }
   return {
-    errors,
+    errors, rangeError: form.useTempRange && !tempRange ? errors.at(-1) : '',
     alphaCount: grid.alphas.length,
     config: {
       alphaMin,
@@ -1125,7 +1124,9 @@ const tempSlice = computed(() => {
   const items = rows.slice(start, start + TEMP_PAGE_SIZE).map(row => {
     const pairs = new Map((row.temperaturesK || []).map(p => [p.heatingRate, p]));
     return {
-      alpha: formatNum(row.alpha, 2),
+      value: row.alpha, alpha: formatAlpha(row.alpha),
+      statusLabel: ({ ok: '正常', warning: '预警', error: '错误' })[row.status] + ' · ' +
+        (row.usedCount == null ? '参与组数未知' : `${row.usedCount}/${row.totalRuns} 组参与`),
       cells: result.heatingRates.map(rate => {
         const pt = pairs.get(rate);
         const val = pt && (temperatureUnit.value === 'K' ? pt.tempK : pt.tempC);
@@ -1140,13 +1141,18 @@ const tempSlice = computed(() => {
 });
 
 function resetDraft({ meta = {}, draftRuns = [], config = {}, startNotice = '' } = {}) {
+  draftVersion++;
+  importing.value = pickerLoading.value = sheetLoading.value = false;
+  closeSheetPicker();
   createdAt.value = new Date().toISOString();
   excludedAlphas.value = Array.isArray(config.excludedAlphas) ? config.excludedAlphas.slice() : [];
   runs.value = draftRuns.map(run => ({
     key: `run-${nextRunKey++}`,
-    name: run.name || `炉次 ${run.heatingRate || ''}`,
+    name: run.name || `实验数据 ${run.heatingRate || ''}`,
     rateText: run.heatingRate != null ? String(run.heatingRate) : '',
-    rateSource: run.rateSource ?? (run.heatingRate == null ? null : 'manual'),
+    rateSource: run.rateSource ?? (run.isSimulated ? 'simulated' : 'history'),
+    workbookId: run.workbookId, sheetName: run.sheetName, fileName: run.fileName,
+    sourceKey: run.workbookId && run.sheetName ? excelSourceKey(run.workbookId, run.sheetName) : null,
     input: {
       id: run.id || null,
       name: run.name || '',
@@ -1208,6 +1214,8 @@ async function handleFiles(fileList) {
   importing.value = true;
   importErrors.value = [];
   notice.value = '';
+  const version = draftVersion;
+  const failures = [];
   const entries = [];
   const workbooks = new Map();
   let gbkCount = 0;
@@ -1218,82 +1226,122 @@ async function handleFiles(fileList) {
       try {
         if (ext === 'xlsx') {
           const inspected = await inspectExcelWorkbook(file, file.name, { rateResolver: resolveSheetHeatingRate });
+          if (version !== draftVersion) return;
+          if (!inspected.workbookId.startsWith('sha256:')) {
+            const candidates = [...runs.value, ...entries, ...workbooks.values()];
+            const same = candidates.find(w => w.rawBytes?.length === inspected.rawBytes.length &&
+              w.rawBytes.every((byte, i) => byte === inspected.rawBytes[i]));
+            if (same) inspected.workbookId = same.workbookId;
+            else if (candidates.some(w => w.rawBytes && w.workbookId === inspected.workbookId)) {
+              inspected.workbookId += ':' + nextRunKey++;
+            }
+          }
           const { sheets, workbookId, rawBytes, fileName } = inspected;
           if (sheets.length > 1) {
             workbooks.set(workbookId, inspected);
           } else {
             const [onlySheet] = sheets;
             const [table] = await readExcelSheetsBatch(rawBytes, fileName, [onlySheet.sheetName]);
-            const { rate, source } = onlySheet.suggestedRate == null
-              ? resolveTableRate(table)
-              : { rate: onlySheet.suggestedRate, source: onlySheet.rateSource };
-            entries.push(createFileRun(table, { workbookId, rateText: rate, rateSource: source }));
+            entries.push(createFileRun(table, { workbookId, previews: sheets }));
           }
         } else if (ext === 'csv' || ext === 'txt') {
           const table = await readTextFileFromBrowser(file, file.name);
-          const { rate, source } = resolveTableRate(table);
-          entries.push(createFileRun(table, { rateText: rate, rateSource: source }));
+          entries.push(createFileRun(table));
           if (table.detectedEncoding === 'GB18030') gbkCount += 1;
         } else {
           throw new Error(`「${file.name}」不受支持，请选择 CSV、TXT 或 XLSX 文件。`);
         }
       } catch (err) {
-        importErrors.value.push(err && err.message ? err.message : `导入「${file.name}」失败。`);
+        failures.push({ name: file.name, message: err?.message || `导入「${file.name}」失败。` });
       }
     }
-    if (entries.length) {
-      addImportedRuns(entries);
-      const gbkText = gbkCount ? `（其中 ${gbkCount} 个文件已自动按 GBK/GB18030 解码）` : '';
-      notice.value = `已导入 ${entries.length} 个文件${gbkText}，请核对各炉升温速率 β。`;
+    if (version !== draftVersion) return;
+    if (workbooks.size) {
+      stagedRuns.value = entries;
+      failedFiles.value = failures;
+      pickerWorkbooks.value = [...workbooks.values()];
+    } else {
+      importErrors.value = failures.map(f => f.message);
+      commitBatch(entries, 'append', gbkCount);
     }
-    pickerWorkbooks.value = [...workbooks.values()];
   } finally {
-    importing.value = false;
+    if (version === draftVersion) importing.value = false;
   }
 }
 
+function commitBatch(entries, mode, gbkCount = 0, duplicateSheets = 0) {
+  const seen = new Set(mode === 'append' ? existingSheetKeys.value : []);
+  const accepted = entries.filter(entry => {
+    if (!entry.sourceKey) return true;
+    if (seen.has(entry.sourceKey)) return false;
+    seen.add(entry.sourceKey);
+    return true;
+  });
+  addImportedRuns(accepted, mode === 'replace');
+  const skipped = duplicateSheets + entries.length - accepted.length;
+  notice.value = `已导入 ${accepted.length} 组升温曲线` +
+    (skipped ? `（已自动跳过 ${skipped} 项同工作簿重复工作表）` : '') +
+    (gbkCount ? `（${gbkCount} 个文件按 GBK/GB18030 解码）` : '') + '，请核对升温速率 β。';
+}
+
 function closeSheetPicker() {
-  if (!pickerLoading.value) pickerWorkbooks.value = [];
+  pickerVersion++;
+  pickerLoading.value = false;
+  pickerWorkbooks.value = [];
+  stagedRuns.value = [];
+  failedFiles.value = [];
+  pickerError.value = '';
+}
+
+async function probeSheets(workbookId, sheetNames) {
+  const workbook = pickerWorkbooks.value.find(wb => wb.workbookId === workbookId);
+  if (!workbook || pickerLoading.value || !sheetNames.length) return;
+  const version = pickerVersion;
+  pickerLoading.value = true;
+  pickerError.value = '';
+  try {
+    const result = await inspectExcelWorkbook(workbook.rawBytes, workbook.fileName, {
+      workbookId, sheetNames, previewRows: 600, rateResolver: resolveSheetHeatingRate
+    });
+    if (version !== pickerVersion) return;
+    const updates = new Map(result.sheets.map(s => [s.sheetName, s]));
+    workbook.sheets = workbook.sheets.map(s => updates.get(s.sheetName) || s);
+  } catch (err) {
+    if (version === pickerVersion) pickerError.value = err.message;
+  } finally {
+    if (version === pickerVersion) pickerLoading.value = false;
+  }
 }
 
 async function confirmSheetPicker({ mode, selections }) {
-  if (pickerLoading.value || !selections.length) return;
+  if (pickerLoading.value || failedFiles.value.length || (!selections.length && !stagedRuns.value.length)) return;
+  const version = pickerVersion;
   pickerLoading.value = true;
-
+  pickerError.value = '';
   try {
-    const seen = new Set(mode === 'append' ? existingSheetKeys.value : []);
-    const batches = new Map();
-    let skippedDuplicates = 0;
-    for (const selection of selections) {
-      const { workbookId, sheetName } = selection;
-      const key = excelSourceKey(workbookId, sheetName);
-      if (seen.has(key)) {
-        skippedDuplicates += 1;
-        continue;
-      }
-      seen.add(key);
-      if (!batches.has(workbookId)) batches.set(workbookId, []);
-      batches.get(workbookId).push(selection);
-    }
-
-    const entries = [];
-    for (const [workbookId, batch] of batches) {
-      const workbook = pickerWorkbooks.value.find(wb => wb.workbookId === workbookId);
+    const entries = stagedRuns.value.slice();
+    const existing = new Set(mode === 'append' ? existingSheetKeys.value : []);
+    let duplicateSheets = 0;
+    for (const workbook of pickerWorkbooks.value) {
+      const selected = selections.filter(item => item.workbookId === workbook.workbookId);
+      const batch = selected.filter(item => !existing.has(excelSourceKey(item.workbookId, item.sheetName)));
+      duplicateSheets += selected.length - batch.length;
+      if (!batch.length) continue;
       const tables = await readExcelSheetsBatch(workbook.rawBytes, workbook.fileName, batch.map(item => item.sheetName));
-      tables.forEach((table, index) => {
-        const { rateText, rateSource } = batch[index];
-        entries.push(createFileRun(table, { workbookId, workbookFirst: batches.size > 1, rateText, rateSource }));
-      });
+      if (version !== pickerVersion) return;
+      tables.forEach((table, i) => entries.push(createFileRun(table, {
+        workbookId: workbook.workbookId, workbookFirst: pickerWorkbooks.value.length > 1,
+        previews: workbook.sheets,
+        manualValue: batch[i].rateSource === 'manual' ? batch[i].rateText : null
+      })));
     }
-
-    addImportedRuns(entries, mode === 'replace');
-    const duplicateText = skippedDuplicates ? `（已自动跳过 ${skippedDuplicates} 项同工作簿重复工作表）` : '';
-    notice.value = `已导入 ${entries.length} 组升温曲线${duplicateText}，请核对升温速率 β。`;
-  } catch (err) {
-    importErrors.value.push(err?.message || '导入所选工作表失败。');
-  } finally {
+    commitBatch(entries, mode, 0, duplicateSheets);
     pickerLoading.value = false;
     closeSheetPicker();
+  } catch (err) {
+    if (version === pickerVersion) pickerError.value = err.message || '读取所选表失败，请取消勾选失败项后重试。';
+  } finally {
+    if (version === pickerVersion) pickerLoading.value = false;
   }
 }
 
@@ -1310,6 +1358,7 @@ function onDropFiles(event) {
 
 function onRateEdited(run) {
   run.rateSource = 'manual';
+  run.suggestion = null;
   completed.value = null;
 }
 
@@ -1348,7 +1397,7 @@ function addManualRun() {
   manual.text = '';
   completed.value = null;
   if (!selectedKey.value && runs.value[0]) selectedKey.value = runs.value[0].key;
-  showToast(`已添加 ${rate} K/min 手录炉次（${rawPoints.length} 点）`, 'success');
+  showToast(`已添加一组手动录入的实验数据（${rate} K/min，${rawPoints.length} 点）`, 'success');
 }
 
 function removeRun(key) {
@@ -1365,9 +1414,9 @@ function loadMock() {
     meta: mock.meta,
     draftRuns: mock.runs,
     config: mock.config,
-    startNotice: '已载入 4 炉一级反应模拟数据（5、10、15、20 K/min），可直接点「下一步」体验全流程。'
+    startNotice: '已载入 4 组一级反应模拟实验数据（5、10、15、20 K/min），可直接点「下一步」体验全流程。'
   });
-  showToast('已载入 4 炉模拟演示数据', 'success');
+  showToast('已载入 4 组模拟演示数据', 'success');
 }
 
 function selectRun(key) {
@@ -1376,40 +1425,59 @@ function selectRun(key) {
   sheetError.value = '';
 }
 
-async function onSheetChange(sheetName) {
+async function onSheetChange(event) {
   const run = activeRun.value;
-  if (!run || !run.rawBytes || sheetLoading.value) return;
+  const sheetName = event.target.value;
+  event.target.value = run.sheetName;
+  if (!run?.rawBytes || sheetLoading.value || run.sheetName === sheetName) return;
+  const sourceKey = excelSourceKey(run.workbookId, sheetName);
+  const occupied = runs.value.find(other => other.key !== run.key && other.sourceKey === sourceKey);
+  if (occupied) {
+    sheetError.value = `工作表「${sheetName}」已由实验数据「${occupied.name}」使用。`;
+    return;
+  }
+  const version = draftVersion;
   sheetLoading.value = true;
   sheetError.value = '';
   try {
     const [table] = await readExcelSheetsBatch(run.rawBytes, run.table.fileName, [sheetName]);
-    const { columnCount, mapping, suggestedTempUnit, suggestedMassType } = initTableMapping(table);
-    run.table = table;
-    run.columnCount = columnCount;
-    run.mapping = mapping;
-    run.sheetName = sheetName;
-    run.sourceKey = excelSourceKey(run.workbookId, sheetName);
-    run.name = excelRunName(table, run.workbookFirst);
-    run.input.name = run.name;
-    run.input.tempUnit = suggestedTempUnit;
-    run.input.massType = suggestedMassType;
-    onMappingEdited();
+    if (version !== draftVersion || activeRun.value !== run) return;
+    const next = createFileRun(table, { workbookId: run.workbookId, workbookFirst: run.workbookFirst, previews: run.previews,
+      manualValue: run.rateSource === 'manual' ? run.rateText : null });
+    next.key = run.key;
+    next.input.id = run.input.id;
+    runs.value.splice(runs.value.indexOf(run), 1, next);
+    previewPage.value = 0;
+    completed.value = null;
   } catch (err) {
-    sheetError.value = (err && err.message) || '切换工作表失败。';
+    if (version === draftVersion) sheetError.value = err.message || '切换工作表失败。';
   } finally {
-    sheetLoading.value = false;
+    if (version === draftVersion) sheetLoading.value = false;
   }
 }
 
+function adoptSuggestion(run) {
+  run.rateText = String(run.suggestion.rate);
+  run.rateSource = run.suggestion.source;
+  run.suggestion = null;
+  completed.value = null;
+}
+
+function refreshMappedRate(run) {
+  if (run?.table) Object.assign(run, reviewRate(run.table, run.mapping, run.preview,
+    run.rateSource === 'manual' ? run.rateText : null));
+}
+
 function onMappingEdited() {
+  refreshMappedRate(activeRun.value);
   previewPage.value = 0;
   completed.value = null;
-  inspectTick.value += 1;
 }
 
 function onColSelect(field, val) {
   if (!activeRun.value || !activeRun.value.mapping) return;
   activeRun.value.mapping[field] = val;
+  if (field === 'tempColIndex') activeRun.value.mapping.tempColumnEdited = true;
   onMappingEdited();
 }
 
@@ -1445,12 +1513,14 @@ function applyMappingToAll() {
     const targetMass = massColIndex ?? run.mapping.massColIndex;
     if (targetTemp >= 0 && targetTemp === targetMass) continue;
     run.mapping.tempColIndex = targetTemp;
+    if (tempColIndex !== null) run.mapping.tempColumnEdited = source.mapping.tempColumnEdited;
     run.mapping.massColIndex = targetMass;
     if (tempColIndex !== null) run.input.tempUnit = source.input.tempUnit;
     if (massColIndex !== null) run.input.massType = source.input.massType;
+    refreshMappedRate(run);
   }
   onMappingEdited();
-  showToast('已将当前配置应用到全部炉次', 'success');
+  showToast('已将当前配置应用到全部实验数据', 'success');
 }
 
 function goBackToStep(target) {
@@ -1466,10 +1536,10 @@ function nextStep() {
     step.value = 2;
     previewPage.value = 0;
   } else if (step.value === 2) {
-    if (pendingChecksCount.value > 0) return;
+    if (pendingChecksCount.value || paramState.value.rangeError || rateErrors.value.length) return;
     step.value = 3;
   } else if (step.value === 3) {
-    if (paramState.value.errors.length) return;
+    if (paramState.value.errors.length || pendingChecksCount.value || rateErrors.value.length) return;
     step.value = 4;
     completed.value = null;
     calculationErrors.value = [];
@@ -1477,7 +1547,7 @@ function nextStep() {
 }
 
 function calculate() {
-  if (calculating.value || step.value !== 4) return;
+  if (calculating.value || step.value !== 4 || pendingChecksCount.value || rateErrors.value.length) return;
   calculating.value = true;
   calculationErrors.value = [];
   completed.value = null;
@@ -1493,11 +1563,13 @@ function calculate() {
       const ins = inspections.value.get(entry.key);
       return {
         ...entry.input,
+        rateSource: entry.rateSource, workbookId: entry.workbookId ?? null,
+        sheetName: entry.sheetName ?? null, fileName: entry.table?.fileName ?? entry.fileName ?? null,
         heatingRate: readNum(entry.rateText),
         rawPoints: ins.rawPoints
       };
     });
-    const result = runFwoPipeline(payloadRuns, config);
+    const result = adaptWebResult(runFwoPipeline(payloadRuns, config));
     if (!result.ok) {
       const errs = result.errors.length ? result.errors : ['没有得到有效的 FWO 拟合。'];
       calculationErrors.value = errs;
@@ -1800,20 +1872,6 @@ watch(() => appStore.pendingAction, () => {
 .calc-metric strong {
   font-size: 16px;
   color: var(--color-text);
-}
-
-.temp-range-box {
-  padding: 12px 14px;
-  border: 1px solid var(--color-border);
-  border-radius: 10px;
-  background: #f9fbfe;
-}
-
-.toggle-line {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  cursor: pointer;
 }
 
 .calc-nav-footer {
