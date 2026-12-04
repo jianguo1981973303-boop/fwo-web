@@ -6,20 +6,27 @@
         导入不同升温速率的热重数据，计算各转化率的表观活化能；也可以先用内置模拟数据体验完整流程。
       </p>
       <div class="result-empty-actions">
-        <button type="button" class="btn-primary" @click="goCalculator('import')">去导入数据</button>
-        <button type="button" class="btn-demo" @click="goCalculator('mock')">体验模拟数据</button>
+        <button type="button" class="btn-primary" @click="goCalculator('import')">
+          <AppIcon name="upload" :size="16" />
+          <span>去导入数据</span>
+        </button>
+        <button type="button" class="btn-demo" @click="goCalculator('mock')">
+          <AppIcon name="spark" :size="16" />
+          <span>体验模拟数据</span>
+        </button>
       </div>
     </section>
 
     <template v-else>
       <div v-if="isSimulated" class="sim-banner">
-        当前为模拟演示数据，非真实实验结果
+        <AppIcon name="info" :size="16" />
+        <span>当前为模拟演示数据，非真实实验结果</span>
       </div>
 
       <!-- 实验头卡 + 一键操作栏 -->
       <section class="card result-header">
         <div class="result-header-top">
-          <div>
+          <div class="result-header-info">
             <h1 class="result-title">{{ expFields.title }}</h1>
             <div class="result-meta-line">
               <span>样品：<strong>{{ expFields.sampleName || '—' }}</strong></span>
@@ -28,10 +35,72 @@
             </div>
           </div>
           <div class="result-top-actions">
-            <button type="button" class="btn-primary" @click="openSaveDialog">保存实验</button>
-            <button type="button" class="btn-secondary" @click="onExportExcel">导出 4 表 Excel (.xlsx)</button>
-            <button type="button" class="btn-secondary" @click="onExportSummaryCsv">导出 FWO 汇总 (.csv)</button>
-            <button type="button" class="btn-secondary" @click="onExportTempCsv">导出提取温度 (.csv)</button>
+            <button type="button" class="btn-primary result-save-btn" @click="openSaveDialog">
+              <AppIcon name="save" :size="16" />
+              <span>保存实验</span>
+            </button>
+            <div ref="exportWrap" class="result-export-wrap">
+              <button
+                type="button"
+                class="btn-secondary result-export-btn"
+                aria-haspopup="menu"
+                :aria-expanded="exportMenuOpen"
+                @click="toggleExportMenu"
+              >
+                <AppIcon name="download" :size="16" />
+                <span>导出数据</span>
+                <AppIcon
+                  name="chevron-down"
+                  :size="15"
+                  class="result-export-chevron"
+                  :class="{ 'is-open': exportMenuOpen }"
+                />
+              </button>
+              <div v-if="exportMenuOpen" class="result-export-menu" role="menu" aria-label="导出数据格式">
+                <button
+                  type="button"
+                  class="result-export-item"
+                  role="menuitem"
+                  @click="runExport(onExportExcel)"
+                >
+                  <span class="result-export-icon">
+                    <AppIcon name="file-spreadsheet" :size="18" />
+                  </span>
+                  <span class="result-export-copy">
+                    <strong>4 表 Excel (.xlsx)</strong>
+                    <small>含实验概览、提取温度、Origin 拟合散点与转化率曲线</small>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  class="result-export-item"
+                  role="menuitem"
+                  @click="runExport(onExportSummaryCsv)"
+                >
+                  <span class="result-export-icon">
+                    <AppIcon name="file-text" :size="18" />
+                  </span>
+                  <span class="result-export-copy">
+                    <strong>FWO 汇总表 (.csv)</strong>
+                    <small>UTF-8 BOM 编码，含活化能、R² 与参与组数</small>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  class="result-export-item"
+                  role="menuitem"
+                  @click="runExport(onExportTempCsv)"
+                >
+                  <span class="result-export-icon">
+                    <AppIcon name="table" :size="18" />
+                  </span>
+                  <span class="result-export-copy">
+                    <strong>提取温度表 Tα (.csv)</strong>
+                    <small>UTF-8 BOM 编码，含各升温速率提取温度</small>
+                  </span>
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       </section>
@@ -39,50 +108,56 @@
       <!-- 4 指标概览卡 -->
       <section class="result-metrics">
         <div class="result-metric">
-          <span class="muted">平均表观活化能 Ēα</span>
+          <span class="result-metric-label">平均表观活化能 Ēα</span>
           <strong class="result-metric-val tabular">{{ metrics.ea }}</strong>
           <span class="result-metric-note">均值 ± 总体标准差 · kJ/mol</span>
         </div>
         <div class="result-metric">
-          <span class="muted">平均 R²</span>
+          <span class="result-metric-label">平均 R²</span>
           <strong class="result-metric-val tabular">{{ metrics.r2 }}</strong>
-          <span class="result-metric-note">纳入均值的 α 点的决定系数 R² 均值</span>
+          <span class="result-metric-note">纳入均值的 α 点决定系数均值</span>
         </div>
         <div class="result-metric">
-          <span class="muted">纳入均值点数 / 总点数</span>
+          <span class="result-metric-label">纳入 / 总 α 点数</span>
           <strong class="result-metric-val tabular">{{ metrics.included }}</strong>
           <span class="result-metric-note">可在下方 FWO 表格勾选或剔除</span>
         </div>
         <button type="button" class="result-metric result-metric--link" @click="activeMainTab = 'warnings'">
-          <span class="muted">异常 / 预警</span>
-          <strong class="result-metric-val tabular" :class="{ 'is-warn': metrics.alerts > 0 }">
-            {{ metrics.alerts }} 条 ›
+          <span class="result-metric-label">异常 / 预警</span>
+          <strong class="result-metric-val result-metric-val--link tabular" :class="{ 'is-warn': metrics.alerts > 0 }">
+            <span>{{ metrics.alerts }} 条</span>
+            <AppIcon name="chevron-right" :size="17" class="result-metric-arrow" />
           </strong>
           <span class="result-metric-note">{{ metrics.flaggedAlphas }} 个异常或预警 α 点</span>
         </button>
       </section>
 
       <!-- 主标签切换 -->
-      <div class="result-main-tabs">
+      <div class="result-main-tabs" role="tablist" aria-label="结果视图切换">
         <button
           v-for="tab in mainTabs"
           :key="tab.key"
           type="button"
+          role="tab"
+          :aria-selected="activeMainTab === tab.key"
           class="result-tab"
           :class="{ 'is-active': activeMainTab === tab.key }"
           @click="activeMainTab = tab.key"
         >
-          {{ tab.label }}
+          <AppIcon :name="tab.icon" :size="16" />
+          <span>{{ tab.label }}</span>
         </button>
       </div>
 
       <!-- Tab 1：数据表格 -->
       <section v-show="activeMainTab === 'tables'" class="card stack">
-        <div class="result-subtabs">
+        <div class="result-subtabs" role="tablist" aria-label="数据表格切换">
           <button
             v-for="tab in tableTabs"
             :key="tab.key"
             type="button"
+            role="tab"
+            :aria-selected="activeTableTab === tab.key"
             class="result-subtab"
             :class="{ 'is-active': activeTableTab === tab.key }"
             @click="switchTableTab(tab.key)"
@@ -331,11 +406,13 @@
 
       <!-- Tab 2：科研图表 -->
       <section v-show="activeMainTab === 'charts'" class="card stack">
-        <div class="result-subtabs result-chart-tabs">
+        <div class="result-subtabs result-chart-tabs" role="tablist" aria-label="科研图表切换">
           <button
             v-for="tab in chartTabs"
             :key="tab.key"
             type="button"
+            role="tab"
+            :aria-selected="activeChartTab === tab.key"
             class="result-subtab"
             :class="{ 'is-active': activeChartTab === tab.key }"
             @click="activeChartTab = tab.key"
@@ -468,7 +545,7 @@
 
 <script setup>
 import { formatAlpha } from '../utils/webResult.js';
-import { computed, reactive, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import { summarizeFwoResults } from '../core/fwo.js';
 import {
   buildConversionChartConfig,
@@ -484,15 +561,16 @@ import {
 } from '../utils/exporter.js';
 import { saveExperiment } from '../utils/storage.js';
 import { appStore, navigateTab, notifyHistoryChanged, showToast } from '../state/appStore.js';
+import AppIcon from '../components/AppIcon.vue';
 import SciChart from '../components/SciChart.vue';
 
 const PAGE_SIZE = 50;
 const ALPHA_SCALE = 10000;
 
 const mainTabs = [
-  { key: 'tables', label: '数据表格' },
-  { key: 'charts', label: '科研图表' },
-  { key: 'warnings', label: '数据预警' }
+  { key: 'tables', label: '数据表格', icon: 'table' },
+  { key: 'charts', label: '科研图表', icon: 'chart' },
+  { key: 'warnings', label: '数据预警', icon: 'alert' }
 ];
 const tableTabs = [
   { key: 'fwo', label: 'FWO 活化能' },
@@ -516,6 +594,9 @@ const curveIndex = ref(0);
 const fwoMode = ref('overview');
 const selectedOverviewAlphas = ref(new Set());
 const singleAlphaIndex = ref(0);
+
+const exportWrap = ref(null);
+const exportMenuOpen = ref(false);
 
 const showSaveDialog = ref(false);
 const saving = ref(false);
@@ -912,6 +993,43 @@ async function submitSave() {
   }
 }
 
+function toggleExportMenu() {
+  exportMenuOpen.value = !exportMenuOpen.value;
+}
+
+function closeExportMenu() {
+  exportMenuOpen.value = false;
+}
+
+function runExport(handler) {
+  closeExportMenu();
+  handler();
+}
+
+function onDocumentPointerDown(event) {
+  if (!exportMenuOpen.value) return;
+  const wrap = exportWrap.value;
+  if (wrap && !wrap.contains(event.target)) {
+    exportMenuOpen.value = false;
+  }
+}
+
+function onWindowKeydown(event) {
+  if (event.key === 'Escape' && exportMenuOpen.value) {
+    exportMenuOpen.value = false;
+  }
+}
+
+onMounted(() => {
+  document.addEventListener('pointerdown', onDocumentPointerDown);
+  window.addEventListener('keydown', onWindowKeydown);
+});
+
+onBeforeUnmount(() => {
+  document.removeEventListener('pointerdown', onDocumentPointerDown);
+  window.removeEventListener('keydown', onWindowKeydown);
+});
+
 function onExportExcel() {
   try {
     exportToExcel(experiment.value);
@@ -956,14 +1074,20 @@ function onExportTempCsv() {
 .result-header {
   border-top: 4px solid var(--color-primary);
   background: linear-gradient(125deg, #ffffff 42%, #eff5fc 100%);
+  overflow: visible;
 }
 
 .result-header-top {
   display: flex;
   flex-wrap: wrap;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 16px;
+}
+
+.result-header-info {
+  flex: 1 1 360px;
+  min-width: 0;
 }
 
 .result-title {
@@ -971,13 +1095,14 @@ function onExportTempCsv() {
   color: #193b64;
   font-size: 22px;
   font-weight: 700;
+  line-height: 1.3;
   overflow-wrap: anywhere;
 }
 
 .result-meta-line {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px 18px;
+  gap: 6px 18px;
   margin-top: 8px;
   color: var(--color-muted);
   font-size: 13px;
@@ -989,8 +1114,88 @@ function onExportTempCsv() {
 
 .result-top-actions {
   display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
+  align-items: center;
+  flex-shrink: 0;
+  gap: 10px;
+}
+
+.result-export-wrap {
+  position: relative;
+}
+
+.result-export-chevron {
+  transition: transform 0.16s ease;
+}
+
+.result-export-chevron.is-open {
+  transform: rotate(180deg);
+}
+
+.result-export-menu {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 45;
+  width: 320px;
+  padding: 6px;
+  border: 1px solid #d5e1f0;
+  border-radius: 12px;
+  background: #ffffff;
+  box-shadow: 0 14px 36px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.06);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.result-export-item {
+  width: 100%;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--color-text);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.14s ease;
+}
+
+.result-export-item:hover {
+  background: #f0f6ff;
+}
+
+.result-export-icon {
+  flex: 0 0 32px;
+  width: 32px;
+  height: 32px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  background: #ebf3fc;
+  color: var(--color-primary);
+  margin-top: 1px;
+}
+
+.result-export-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.result-export-copy strong {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: #163761;
+}
+
+.result-export-copy small {
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--color-muted);
 }
 
 .result-metrics {
@@ -1004,21 +1209,31 @@ function onExportTempCsv() {
   flex-direction: column;
   align-items: flex-start;
   gap: 4px;
+  min-width: 0;
   padding: 15px 16px;
   border: 1px solid var(--color-border);
   border-radius: 12px;
   background: #ffffff;
+  box-shadow: var(--shadow-card);
   text-align: left;
+}
+
+.result-metric-label {
+  color: var(--color-muted);
+  font-size: 13px;
+  line-height: 1.35;
 }
 
 .result-metric--link {
   border-color: #cbdcf1;
   background: #f8fbff;
   cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
 }
 
 .result-metric--link:hover {
   border-color: #8fb2dc;
+  background: #f2f7ff;
 }
 
 .result-metric-val {
@@ -1026,6 +1241,17 @@ function onExportTempCsv() {
   font-size: 21px;
   font-weight: 700;
   line-height: 1.25;
+  white-space: nowrap;
+}
+
+.result-metric-val--link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.result-metric-arrow {
+  opacity: 0.72;
 }
 
 .result-metric-val.is-warn {
@@ -1035,6 +1261,7 @@ function onExportTempCsv() {
 .result-metric-note {
   color: var(--color-muted);
   font-size: 12px;
+  line-height: 1.4;
 }
 
 .result-main-tabs {
@@ -1048,6 +1275,11 @@ function onExportTempCsv() {
 
 .result-tab {
   min-height: 40px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 6px 8px;
   border: 0;
   border-radius: 9px;
   background: transparent;
@@ -1055,11 +1287,17 @@ function onExportTempCsv() {
   font-size: 14px;
   font-weight: 700;
   cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.result-tab:hover:not(.is-active) {
+  background: rgba(255, 255, 255, 0.55);
 }
 
 .result-tab.is-active {
   background: var(--color-primary);
   color: #ffffff;
+  box-shadow: 0 2px 8px rgba(30, 78, 140, 0.22);
 }
 
 .result-subtabs {
@@ -1260,9 +1498,77 @@ function onExportTempCsv() {
   }
 }
 
-@media (max-width: 560px) {
-  .result-top-actions button {
-    flex: 1 1 46%;
+@media (max-width: 640px) {
+  .result-header {
+    padding: 16px;
+  }
+
+  .result-header-top {
+    gap: 12px;
+  }
+
+  .result-title {
+    font-size: 18px;
+  }
+
+  .result-meta-line {
+    gap: 4px 14px;
+    margin-top: 6px;
+    font-size: 12.5px;
+  }
+
+  .result-top-actions {
+    width: 100%;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .result-save-btn,
+  .result-export-wrap,
+  .result-export-btn {
+    width: 100%;
+  }
+
+  .result-export-menu {
+    right: 0;
+    width: min(310px, calc(100vw - 44px));
+  }
+
+  .result-metrics {
+    gap: 10px;
+  }
+
+  .result-metric {
+    padding: 12px 13px;
+  }
+
+  .result-metric-label {
+    font-size: 12px;
+  }
+
+  .result-metric-val {
+    font-size: clamp(15.5px, 4.3vw, 18.5px);
+    letter-spacing: -0.015em;
+  }
+
+  .result-metric-note {
+    font-size: 11.5px;
+  }
+
+  .result-tab {
+    font-size: 13px;
+    gap: 4px;
+  }
+
+  .result-subtabs {
+    gap: 6px;
+  }
+
+  .result-subtab {
+    padding: 4px 6px;
+    font-size: 12px;
+    white-space: nowrap;
   }
 }
 </style>

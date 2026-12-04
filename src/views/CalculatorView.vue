@@ -1,7 +1,8 @@
 <template>
   <div class="stack calc-view">
     <div v-if="isSimulated" class="sim-banner">
-      当前为模拟演示数据，非真实实验结果
+      <AppIcon name="info" :size="16" />
+      <span>当前为模拟演示数据，非真实实验结果</span>
     </div>
 
     <!-- 4 步进度条 -->
@@ -18,7 +19,10 @@
         :disabled="idx + 1 >= step || busy"
         @click="goBackToStep(idx + 1)"
       >
-        <span class="calc-step-num">{{ idx + 1 }}</span>
+        <span class="calc-step-num">
+          <AppIcon v-if="step > idx + 1" name="check" :size="14" :stroke-width="2.4" />
+          <template v-else>{{ idx + 1 }}</template>
+        </span>
         <span class="calc-step-label">{{ label }}</span>
       </button>
     </nav>
@@ -44,7 +48,9 @@
             @drop.prevent="onDropFiles"
             @click="triggerFilePicker"
           >
-            <div class="dropzone-icon" aria-hidden="true">↑</div>
+            <div class="dropzone-icon" aria-hidden="true">
+              <AppIcon name="upload" :size="20" />
+            </div>
             <div class="dropzone-title">
               {{ importing ? '正在解析文件…' : '点击选择文件，或将 CSV / TXT / XLSX 拖到这里' }}
             </div>
@@ -139,11 +145,16 @@
         <section class="card stack">
           <div class="row-between">
             <h2 class="card-title">已添加实验数据</h2>
-            <span class="badge-ok tabular">{{ runs.length }} 组</span>
+            <span
+              class="tabular"
+              :class="runs.length >= 3 && !rateErrors.length ? 'badge-ok' : 'badge-neutral'"
+            >
+              {{ runs.length }} 组
+            </span>
           </div>
 
           <div v-if="!runs.length" class="muted" style="padding: 18px 0">
-            暂未添加数据。请至少导入或录入 3 组不同升温速率的曲线，或点左侧「一键载入模拟演示数据」体验。
+            暂未添加数据。请至少导入或录入 3 组不同升温速率的曲线，或点击「一键载入模拟演示数据」直接体验。
           </div>
 
           <div v-for="run in runs" :key="run.key" class="calc-run-item">
@@ -162,7 +173,10 @@
               <div class="field" style="flex: 1">
                 <label class="field-label calc-rate-label">
                   升温速率 β（K/min）
-                  <span :class="run.rateSource === 'estimated' || !run.rateSource ? 'badge-warn' : 'badge-ok'">
+                  <span
+                    v-if="!(run.input.isSimulated && run.rateSource === 'simulated')"
+                    :class="run.rateSource === 'estimated' || !run.rateSource ? 'badge-warn' : 'badge-ok'"
+                  >
                     {{ rateSourceLabels[run.rateSource] ?? '待填写' }}
                   </span>
                 </label>
@@ -232,10 +246,12 @@
             <input v-model="activeRun.rateText" class="input tabular" inputmode="decimal" :disabled="sheetLoading" @input="onRateEdited(activeRun)">
           </label>
           <p v-if="activeRun.rateNote" class="alert-box alert-warning">{{ activeRun.rateNote }}</p>
-          <div v-if="activeRun.suggestion" class="stack-sm">
-            <span>当前手填 {{ activeRun.rateText }}，新表建议 {{ activeRun.suggestion.rate }} K/min（{{ rateSourceLabels[activeRun.suggestion.source] }}）。</span>
-            <button class="btn-secondary" @click="adoptSuggestion(activeRun)">采用新建议</button>
-            <button class="btn-secondary" @click="activeRun.suggestion = null">保留手填值</button>
+          <div v-if="activeRun.suggestion" class="alert-box alert-warning calc-suggestion-box">
+            <div>当前手填 {{ activeRun.rateText }} K/min，新表建议 {{ activeRun.suggestion.rate }} K/min（{{ rateSourceLabels[activeRun.suggestion.source] }}）。</div>
+            <div class="calc-suggestion-actions">
+              <button type="button" class="btn-primary btn-sm" @click="adoptSuggestion(activeRun)">采用新建议</button>
+              <button type="button" class="btn-secondary btn-sm" @click="activeRun.suggestion = null">保留手填值</button>
+            </div>
           </div>
           <template v-if="activeCheck.isFile">
             <div v-if="activeCheck.sheets.length > 1" class="field">
@@ -435,13 +451,99 @@
 
       <section v-if="activeCheck" class="card stack">
         <div class="row-between">
-          <h2 class="card-title">转化率预览</h2>
-          <span v-if="previewSlice.total" class="muted tabular">
+          <div class="calc-preview-head">
+            <h2 class="card-title">
+              {{ activeCheck.isFile && previewTab === 'raw' ? '原始表格预览' : '转化率预览' }}
+            </h2>
+            <div v-if="activeCheck.isFile" class="calc-preview-tabs" role="tablist" aria-label="数据预览方式">
+              <button
+                type="button"
+                role="tab"
+                class="calc-preview-tab"
+                :class="{ 'is-active': previewTab === 'conversion' }"
+                :aria-selected="previewTab === 'conversion'"
+                @click="previewTab = 'conversion'"
+              >
+                转化率预览
+              </button>
+              <button
+                type="button"
+                role="tab"
+                class="calc-preview-tab"
+                :class="{ 'is-active': previewTab === 'raw' }"
+                :aria-selected="previewTab === 'raw'"
+                @click="previewTab = 'raw'"
+              >
+                <AppIcon name="table" :size="14" />
+                <span>原始表格前 20 行</span>
+              </button>
+            </div>
+          </div>
+          <span v-if="(!activeCheck.isFile || previewTab === 'conversion') && previewSlice.total" class="muted tabular">
             第 {{ previewSlice.first }}–{{ previewSlice.last }} 点，共 {{ previewSlice.total }} 点
+          </span>
+          <span v-else-if="activeCheck.isFile && previewTab === 'raw' && rawPreviewSlice.rows.length" class="muted tabular">
+            展示第 {{ rawPreviewSlice.firstRow }}–{{ rawPreviewSlice.lastRow }} 行（共 {{ rawPreviewSlice.totalRows }} 行 · {{ rawPreviewSlice.colCount }} 列）
           </span>
         </div>
 
-        <template v-if="previewSlice.total">
+        <template v-if="activeCheck.isFile && previewTab === 'raw'">
+          <div class="calc-raw-legend">
+            <span class="raw-chip raw-chip--start">起始行：第 {{ rawPreviewSlice.startRow || '未设' }} 行</span>
+            <span class="raw-chip raw-chip--temp">
+              温度列：{{ rawPreviewSlice.tempColIndex >= 0 ? `列 ${rawPreviewSlice.tempColIndex + 1}` : '未选' }}
+            </span>
+            <span class="raw-chip raw-chip--mass">
+              质量列：{{ rawPreviewSlice.massColIndex >= 0 ? `列 ${rawPreviewSlice.massColIndex + 1}` : '未选' }}
+            </span>
+          </div>
+          <div v-if="rawPreviewSlice.rows.length" class="table-wrap">
+            <table class="data-table calc-raw-table">
+              <thead>
+                <tr>
+                  <th class="raw-row-th">行号</th>
+                  <th
+                    v-for="col in rawPreviewSlice.columns"
+                    :key="col.index"
+                    :class="{
+                      'is-temp-col': col.index === rawPreviewSlice.tempColIndex,
+                      'is-mass-col': col.index === rawPreviewSlice.massColIndex
+                    }"
+                  >
+                    <div class="raw-col-title">列 {{ col.index + 1 }}：{{ col.header }}</div>
+                    <span v-if="col.index === rawPreviewSlice.tempColIndex" class="raw-col-tag raw-col-tag--temp">温度列</span>
+                    <span v-else-if="col.index === rawPreviewSlice.massColIndex" class="raw-col-tag raw-col-tag--mass">质量列</span>
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr
+                  v-for="item in rawPreviewSlice.rows"
+                  :key="item.rowNumber"
+                  :class="{ 'is-start-row': item.rowNumber === rawPreviewSlice.startRow }"
+                >
+                  <td class="raw-row-td tabular">
+                    <span>{{ item.rowNumber }}</span>
+                    <span v-if="item.rowNumber === rawPreviewSlice.startRow" class="raw-start-badge">起始</span>
+                  </td>
+                  <td
+                    v-for="(cell, cIdx) in item.cells"
+                    :key="cIdx"
+                    :class="{
+                      'is-temp-col': cIdx === rawPreviewSlice.tempColIndex,
+                      'is-mass-col': cIdx === rawPreviewSlice.massColIndex
+                    }"
+                  >
+                    {{ cell === '' ? '—' : cell }}
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <div v-else class="muted">当前工作表没有可预览的原始行。</div>
+        </template>
+
+        <template v-else-if="previewSlice.total">
           <div class="table-wrap">
             <table class="data-table">
               <thead>
@@ -482,7 +584,9 @@
             </button>
           </div>
         </template>
-        <div v-else class="muted">修正上方错误后即可预览转化率。</div>
+        <div v-else class="muted">
+          修正上方错误后即可预览转化率<template v-if="activeCheck.isFile">，或点击上方「原始表格前 20 行」对照调整起始行与列映射</template>。
+        </div>
       </section>
 
       <p v-if="paramState.rangeError || rateErrors.length" class="alert-box alert-error">{{ [paramState.rangeError, ...rateErrors].filter(Boolean).join(' ') }}</p>
@@ -581,11 +685,11 @@
         </div>
         <button
           type="button"
-          class="btn-primary"
+          :class="completed ? 'btn-secondary' : 'btn-primary'"
           :disabled="calculating"
           @click="calculate"
         >
-          {{ calculating ? '正在计算…' : '开始 FWO 计算' }}
+          {{ calculating ? '正在计算…' : (completed ? '重新计算' : '开始 FWO 计算') }}
         </button>
       </section>
 
@@ -601,7 +705,8 @@
           <div class="row-between">
             <h2 class="card-title">计算摘要</h2>
             <button type="button" class="btn-primary" @click="viewResult">
-              查看完整 FWO 结果与科研图表 →
+              <span>查看完整 FWO 结果与科研图表</span>
+              <AppIcon name="arrow-right" :size="16" />
             </button>
           </div>
 
@@ -723,7 +828,8 @@
         <div class="calc-nav-footer">
           <button type="button" class="btn-secondary" @click="step = 3">返回修改参数</button>
           <button type="button" class="btn-primary" @click="viewResult">
-            查看完整 FWO 结果与科研图表 →
+            <span>查看完整 FWO 结果与科研图表</span>
+            <AppIcon name="arrow-right" :size="16" />
           </button>
         </div>
       </template>
@@ -747,6 +853,7 @@
 
 <script setup>
 import { computed, onMounted, reactive, ref, watch } from 'vue';
+import AppIcon from '../components/AppIcon.vue';
 import TempRangeFields from '../components/TempRangeFields.vue';
 import { reviewRate } from '../utils/importRates.js';
 import { adaptWebResult, formatAlpha } from '../utils/webResult.js';
@@ -942,6 +1049,7 @@ const importErrors = ref([]);
 const calculationErrors = ref([]);
 const completed = ref(null);
 const previewPage = ref(0);
+const previewTab = ref('conversion');
 const tempPage = ref(0);
 const temperatureUnit = ref('K');
 
@@ -1077,6 +1185,74 @@ const previewSlice = computed(() => {
     alpha: formatNum(pt.alpha, 4)
   }));
   return { total, pageCount, first: start + 1, last: Math.min(total, start + items.length), items };
+});
+
+const rawPreviewSlice = computed(() => {
+  const run = activeRun.value;
+  if (!run || !run.table) {
+    return {
+      columns: [],
+      rows: [],
+      totalRows: 0,
+      colCount: 0,
+      firstRow: 0,
+      lastRow: 0,
+      startRow: null,
+      tempColIndex: -1,
+      massColIndex: -1
+    };
+  }
+  const allRows = run.table.rows || [];
+  const totalRows = allRows.length;
+  const colCount = Math.max(run.columnCount || 0, (run.table.headers || []).length);
+  const startRowNum = readNum(run.mapping && run.mapping.startRow);
+  const validStartRow = Number.isInteger(startRowNum) && startRowNum >= 1 ? startRowNum : null;
+  const sliceStart = validStartRow && validStartRow > 15
+    ? Math.max(0, Math.min(totalRows - 20, validStartRow - 5))
+    : 0;
+  const sliceEnd = Math.min(totalRows, sliceStart + 20);
+  const columns = Array.from({ length: colCount }, (_, index) => ({
+    index,
+    header: (run.table.headers && run.table.headers[index]) || `第${index + 1}列`
+  }));
+  const rows = [];
+  for (let i = sliceStart; i < sliceEnd; i += 1) {
+    const src = allRows[i] || [];
+    const cells = Array.from({ length: colCount }, (_, cIdx) => {
+      const val = src[cIdx];
+      return val == null ? '' : String(val).trim().slice(0, 24);
+    });
+    rows.push({ rowNumber: i + 1, cells });
+  }
+  return {
+    columns,
+    rows,
+    totalRows,
+    colCount,
+    firstRow: rows.length ? rows[0].rowNumber : 0,
+    lastRow: rows.length ? rows[rows.length - 1].rowNumber : 0,
+    startRow: validStartRow,
+    tempColIndex: run.mapping ? run.mapping.tempColIndex : -1,
+    massColIndex: run.mapping ? run.mapping.massColIndex : -1
+  };
+});
+
+watch(
+  [() => selectedKey.value, () => step.value, () => activeCheck.value && activeCheck.value.isFile],
+  () => {
+    const check = activeCheck.value;
+    if (!check || !check.isFile) {
+      previewTab.value = 'conversion';
+      return;
+    }
+    previewTab.value = check.errors.length > 0 && check.points.length === 0 ? 'raw' : 'conversion';
+  }
+);
+
+watch(step, () => {
+  if (typeof window !== 'undefined') {
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
 });
 
 const paramState = computed(() => {
@@ -1617,11 +1793,18 @@ function consumePendingAction() {
   appStore.pendingAction = null;
   if (action === 'new') {
     resetDraft({ startNotice: '已新建空白实验，请导入热重文件或手动录入数据。' });
+    manualOpen.value = false;
   } else if (action === 'import') {
     resetDraft({ startNotice: '请点击下方区域选择或拖入多个 CSV / TXT / XLSX 文件。' });
+    manualOpen.value = false;
+  } else if (action === 'manual') {
+    resetDraft({ startNotice: '请填写升温速率并粘贴或输入温度与质量数值对。' });
+    manualOpen.value = true;
   } else if (action === 'mock') {
+    manualOpen.value = false;
     loadMock();
   } else if (action === 'copy' && appStore.draftExperiment) {
+    manualOpen.value = false;
     const draft = appStore.draftExperiment;
     appStore.draftExperiment = null;
     resetDraft({
@@ -1646,14 +1829,16 @@ watch(() => appStore.pendingAction, () => {
 .calc-progress {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  padding: 12px 10px;
+  padding: 14px 12px;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-card);
   background: #ffffff;
-  gap: 8px;
+  box-shadow: var(--shadow-card);
+  gap: 4px;
 }
 
 .calc-step {
+  position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -1667,30 +1852,50 @@ watch(() => appStore.pendingAction, () => {
   cursor: pointer;
 }
 
+.calc-step:not(:last-child)::after {
+  content: '';
+  position: absolute;
+  top: 20px;
+  left: calc(50% + 20px);
+  width: calc(100% - 36px);
+  height: 2px;
+  border-radius: 999px;
+  background: #dce5f0;
+  pointer-events: none;
+}
+
+.calc-step.is-done:not(:last-child)::after {
+  background: var(--color-primary);
+}
+
 .calc-step:disabled {
   cursor: default;
 }
 
 .calc-step-num {
+  position: relative;
+  z-index: 1;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 28px;
-  height: 28px;
+  width: 30px;
+  height: 30px;
   border-radius: 50%;
-  border: 1px solid var(--color-border);
-  background: var(--color-background);
+  border: 1.5px solid #cbd5e1;
+  background: #f8fafc;
   font-weight: 700;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
 }
 
 .calc-step.is-current .calc-step-num {
   border-color: var(--color-primary);
   background: var(--color-primary);
   color: #ffffff;
+  box-shadow: 0 0 0 4px rgba(30, 78, 140, 0.12);
 }
 
 .calc-step.is-done .calc-step-num {
-  border-color: #b3cbee;
+  border-color: var(--color-primary);
   background: #eaf2fc;
   color: var(--color-primary);
 }
@@ -1920,6 +2125,157 @@ watch(() => appStore.pendingAction, () => {
 
 .cell-caption {
   font-size: 11px;
+}
+
+.calc-suggestion-box {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.calc-suggestion-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.calc-preview-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+
+.calc-preview-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 10px;
+  background: #eaf0f7;
+}
+
+.calc-preview-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 30px;
+  padding: 4px 12px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: #425a75;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.calc-preview-tab.is-active {
+  background: #ffffff;
+  color: var(--color-primary);
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
+}
+
+.calc-raw-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.raw-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.raw-chip--start {
+  background: #fff6db;
+  color: #854d0e;
+}
+
+.raw-chip--temp {
+  background: #e8f2ff;
+  color: #1d4ed8;
+}
+
+.raw-chip--mass {
+  background: #e6f7ee;
+  color: #166534;
+}
+
+.calc-raw-table th,
+.calc-raw-table td {
+  padding: 8px 10px;
+  font-size: 12.5px;
+}
+
+.raw-row-th,
+.raw-row-td {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  background: #f4f7fb !important;
+  color: var(--color-muted);
+  font-weight: 600;
+  border-right: 1px solid var(--color-border);
+}
+
+.raw-col-title {
+  font-weight: 700;
+}
+
+.raw-col-tag {
+  display: inline-block;
+  margin-top: 3px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.raw-col-tag--temp {
+  background: #dbeafe;
+  color: #1e40af;
+}
+
+.raw-col-tag--mass {
+  background: #dcfce7;
+  color: #166534;
+}
+
+.calc-raw-table th.is-temp-col,
+.calc-raw-table td.is-temp-col {
+  background: #f0f6ff !important;
+}
+
+.calc-raw-table th.is-mass-col,
+.calc-raw-table td.is-mass-col {
+  background: #effbf4 !important;
+}
+
+.calc-raw-table tr.is-start-row td {
+  border-top: 2px solid #d97706;
+  border-bottom: 2px solid #d97706;
+}
+
+.calc-raw-table tr.is-start-row td.raw-row-td {
+  background: #fff6db !important;
+  color: #854d0e;
+}
+
+.raw-start-badge {
+  display: inline-block;
+  margin-left: 4px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: #d97706;
+  color: #ffffff;
+  font-size: 10.5px;
+  font-weight: 700;
 }
 
 @media (max-width: 860px) {

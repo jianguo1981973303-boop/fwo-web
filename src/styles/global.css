@@ -2,7 +2,7 @@
   --color-primary: #1E4E8C;
   --color-primary-dark: #163C70;
   --color-accent: #2F6FBF;
-  --color-background: #F5F7FA;
+  --color-background: #F4F7FB;
   --color-surface: #FFFFFF;
   --color-border: #E2E8F0;
   --color-text: #182941;
@@ -12,13 +12,26 @@
   --color-error: #DC2626;
   --radius-card: 14px;
   --radius-control: 10px;
-  --shadow-card: 0 2px 10px rgba(24, 41, 65, 0.04);
+  --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.04), 0 6px 18px rgba(24, 41, 65, 0.04);
 }
 
 *,
 *::before,
 *::after {
   box-sizing: border-box;
+}
+
+button:focus:not(:focus-visible),
+a:focus:not(:focus-visible),
+[tabindex]:focus:not(:focus-visible) {
+  outline: none;
+}
+
+button:focus-visible,
+a:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
 }
 
 html,
@@ -55,9 +68,10 @@ textarea {
   position: sticky;
   top: 0;
   z-index: 100;
-  background: var(--color-primary);
+  background: linear-gradient(90deg, #163C70 0%, var(--color-primary) 55%, #235799 100%);
   color: #ffffff;
-  box-shadow: 0 2px 12px rgba(22, 60, 112, 0.16);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: 0 2px 12px rgba(22, 60, 112, 0.14);
 }
 
 .topbar-inner {
@@ -120,7 +134,10 @@ textarea {
 }
 
 .desktop-nav-btn {
-  padding: 8px 16px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 15px;
   border: 1px solid transparent;
   border-radius: 9px;
   background: transparent;
@@ -129,7 +146,7 @@ textarea {
   font-weight: 600;
   white-space: nowrap;
   cursor: pointer;
-  transition: background-color 0.15s ease, color 0.15s ease;
+  transition: background-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
 }
 
 .desktop-nav-btn:hover {
@@ -140,11 +157,25 @@ textarea {
 .desktop-nav-btn.is-active {
   background: #ffffff;
   color: var(--color-primary);
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.12);
+}
+
+.desktop-nav-btn:focus-visible,
+.brand:focus-visible {
+  outline: 2px solid #93c5fd;
+  outline-offset: 2px;
 }
 
 .topbar-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  border: 1px solid rgba(255, 255, 255, 0.18);
   font-size: 12px;
-  color: #d6e6fa;
+  color: #e2eefc;
   white-space: nowrap;
 }
 
@@ -297,7 +328,8 @@ textarea {
 .badge-ok,
 .badge-warn,
 .badge-error,
-.badge-sim {
+.badge-sim,
+.badge-neutral {
   display: inline-flex;
   align-items: center;
   padding: 2px 10px;
@@ -306,6 +338,11 @@ textarea {
   font-weight: 600;
   line-height: 1.5;
   white-space: nowrap;
+}
+
+.badge-neutral {
+  background: #eef2f6;
+  color: #475569;
 }
 
 .badge-ok {
@@ -329,7 +366,10 @@ textarea {
 }
 
 .sim-banner {
-  padding: 12px 16px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 11px 16px;
   border: 1px solid #f9c473;
   border-left: 5px solid #ea7507;
   border-radius: 10px;
@@ -461,22 +501,38 @@ textarea {
 /* 全局 Toast 与 Modal */
 .toast {
   position: fixed;
-  top: 76px;
-  left: 50%;
-  transform: translateX(-50%);
+  top: 72px;
+  right: 24px;
   z-index: 2000;
-  padding: 10px 20px;
-  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: min(400px, calc(100vw - 32px));
+  padding: 10px 16px;
+  border-radius: 12px;
   background: #182941;
   color: #ffffff;
-  font-size: 14px;
+  font-size: 13.5px;
   font-weight: 600;
-  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.25);
+  line-height: 1.4;
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.22);
   pointer-events: none;
+  animation: toast-in 0.18s ease-out;
+}
+
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }
 
 .toast--success {
-  background: #166534;
+  background: #14532d;
 }
 
 .toast--error {
@@ -579,14 +635,16 @@ textarea {
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: 2px;
-    padding: 4px 0;
+    gap: 3px;
+    padding: 5px 0;
     border: 0;
+    border-radius: 8px;
     background: transparent;
     color: #526277;
-    font-size: 12px;
+    font-size: 11.5px;
     font-weight: 600;
     cursor: pointer;
+    transition: color 0.15s ease;
   }
 
   .mobile-tab-btn.is-active {
@@ -594,7 +652,19 @@ textarea {
   }
 
   .mobile-tab-icon {
-    font-size: 16px;
-    line-height: 1.1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    line-height: 1;
+  }
+
+  .toast {
+    top: auto;
+    right: 16px;
+    left: 16px;
+    bottom: calc(74px + env(safe-area-inset-bottom));
+    justify-content: center;
+    max-width: none;
+    text-align: center;
   }
 }

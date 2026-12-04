@@ -22,7 +22,9 @@
             class="btn-secondary picker-close"
             aria-label="关闭"
             @click="requestClose"
-          >×</button>
+          >
+            <AppIcon name="close" :size="18" />
+          </button>
         </header>
 
         <div class="picker-main">
@@ -165,6 +167,7 @@
 
 <script setup>
 import { computed, onBeforeUnmount, ref, useId, watch, watchEffect } from 'vue';
+import AppIcon from './AppIcon.vue';
 
 const props = defineProps({
   visible: { type: Boolean, default: false },

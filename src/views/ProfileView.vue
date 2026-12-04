@@ -15,7 +15,8 @@
             :disabled="backingUp"
             @click="onExportBackup"
           >
-            {{ backingUp ? '正在导出…' : '导出全部备份 (.json)' }}
+            <AppIcon name="download" :size="15" />
+            <span>{{ backingUp ? '正在导出…' : '导出全部备份 (.json)' }}</span>
           </button>
           <button
             type="button"
@@ -23,9 +24,19 @@
             :disabled="restoring"
             @click="triggerBackupImport"
           >
-            {{ restoring ? '正在恢复…' : '从备份恢复 (.json)' }}
+            <AppIcon name="upload" :size="15" />
+            <span>{{ restoring ? '正在恢复…' : '从备份恢复 (.json)' }}</span>
           </button>
-          <button v-if="retryEntries.length" class="btn-hero" :disabled="restoring" @click="restore(null)">仅重试 {{ retryEntries.length }} 份写入失败的实验</button>
+          <button
+            v-if="retryEntries.length"
+            type="button"
+            class="btn-hero"
+            :disabled="restoring"
+            @click="restore(null)"
+          >
+            <AppIcon name="rotate-ccw" :size="15" />
+            <span>仅重试 {{ retryEntries.length }} 份写入失败的实验</span>
+          </button>
           <input
             ref="backupInput"
             type="file"
@@ -36,8 +47,10 @@
         </div>
       </div>
 
-      <p>恢复会为每份实验创建新副本；再次选择同一文件会再创建一份。</p>
-      <div v-if="historyError" role="alert">{{ historyError }} <button class="btn-secondary" @click="refreshHistory">重新读取</button></div>
+      <div v-if="historyError" class="profile-error-bar" role="alert">
+        <span>{{ historyError }}</span>
+        <button type="button" class="btn-hero btn-sm" @click="refreshHistory">重新读取</button>
+      </div>
       <div v-else class="profile-storage">
         <div class="row-between">
           <span class="profile-storage-summary tabular">
@@ -47,6 +60,10 @@
         </div>
         <div class="profile-bar">
           <div class="profile-bar-fill" :style="{ width: storagePercent + '%' }"></div>
+        </div>
+        <div class="profile-restore-note">
+          <AppIcon name="info" :size="14" />
+          <span>恢复备份会为每份实验创建新副本；再次选择同一文件会再创建一份。</span>
         </div>
       </div>
     </section>
@@ -77,53 +94,61 @@
       />
     </section>
 
-    <section v-if="visibleExperiments.length" class="profile-grid">
+    <section
+      v-if="visibleExperiments.length"
+      class="profile-grid"
+      :class="{ 'profile-grid--single': visibleExperiments.length === 1 }"
+    >
       <article v-for="item in visibleExperiments" :key="item.id" class="card profile-exp-card">
         <div class="profile-exp-head">
           <h3 class="profile-exp-title">{{ item.title }}</h3>
           <span v-if="item.isSimulated" class="badge-sim">模拟</span>
         </div>
 
-        <dl class="profile-details">
-          <div class="profile-detail">
-            <dt>样品名称</dt>
-            <dd>{{ item.sampleName }}</dd>
-          </div>
-          <div class="profile-detail">
-            <dt>混合比例</dt>
-            <dd>{{ item.mixRatio }}</dd>
-          </div>
-          <div class="profile-detail">
-            <dt>升温速率</dt>
-            <dd class="tabular">{{ item.ratesLabel }}</dd>
-          </div>
-        </dl>
-
-        <div class="profile-metrics">
-          <div class="profile-metric">
-            <span class="muted">平均表观活化能 Ēα</span>
-            <div class="profile-metric-value tabular">
-              {{ item.meanEaLabel }} <small>kJ/mol</small>
+        <div class="profile-exp-body">
+          <dl class="profile-details">
+            <div class="profile-detail">
+              <dt>样品名称</dt>
+              <dd>{{ item.sampleName }}</dd>
             </div>
-          </div>
-          <div class="profile-metric">
-            <span class="muted">平均 R²</span>
-            <div class="profile-metric-value tabular">{{ item.meanR2Label }}</div>
+            <div class="profile-detail">
+              <dt>混合比例</dt>
+              <dd>{{ item.mixRatio }}</dd>
+            </div>
+            <div class="profile-detail">
+              <dt>升温速率</dt>
+              <dd class="tabular">{{ item.ratesLabel }}</dd>
+            </div>
+          </dl>
+
+          <div class="profile-metrics">
+            <div class="profile-metric">
+              <span class="muted">平均表观活化能 Ēα</span>
+              <div class="profile-metric-value tabular">
+                {{ item.meanEaLabel }} <small>kJ/mol</small>
+              </div>
+            </div>
+            <div class="profile-metric">
+              <span class="muted">平均 R²</span>
+              <div class="profile-metric-value tabular">{{ item.meanR2Label }}</div>
+            </div>
           </div>
         </div>
 
-        <div class="muted tabular">保存时间：{{ item.savedAtLabel }}</div>
+        <div class="profile-exp-foot">
+          <div class="muted tabular">保存时间：{{ item.savedAtLabel }}</div>
 
-        <div class="profile-actions">
-          <button type="button" class="btn-primary btn-sm" @click="onViewResult(item.id)">
-            查看结果
-          </button>
-          <button type="button" class="btn-secondary btn-sm" @click="onCopyExperiment(item.id)">
-            复制参数新建
-          </button>
-          <button type="button" class="btn-danger btn-sm" @click="onDeleteExperiment(item)">
-            删除
-          </button>
+          <div class="profile-actions">
+            <button type="button" class="btn-primary btn-sm" @click="onViewResult(item.id)">
+              查看结果
+            </button>
+            <button type="button" class="btn-secondary btn-sm" @click="onCopyExperiment(item.id)">
+              复制参数新建
+            </button>
+            <button type="button" class="btn-danger btn-sm" @click="onDeleteExperiment(item)">
+              删除
+            </button>
+          </div>
         </div>
       </article>
     </section>
@@ -138,9 +163,17 @@
     </section>
 
     <section class="card profile-help">
-      <button type="button" class="profile-help-toggle" @click="helpOpen = !helpOpen">
+      <button
+        type="button"
+        class="profile-help-toggle"
+        :aria-expanded="helpOpen"
+        @click="helpOpen = !helpOpen"
+      >
         <span class="card-title">FWO 方法速查与常见排错手册</span>
-        <span class="profile-help-state">{{ helpOpen ? '收起 ▲' : '展开 ▼' }}</span>
+        <span class="profile-help-state">
+          <span>{{ helpOpen ? '收起' : '展开' }}</span>
+          <AppIcon name="chevron-down" :size="16" class="profile-help-chevron" :class="{ 'is-open': helpOpen }" />
+        </span>
       </button>
 
       <div v-if="helpOpen" class="profile-help-content">
@@ -189,6 +222,7 @@
 
 <script setup>
 import { computed, onMounted, ref, watch } from 'vue';
+import AppIcon from '../components/AppIcon.vue';
 import { appStore, navigateTab, notifyHistoryChanged, showModal, showToast } from '../state/appStore.js';
 import {
   collectHistoryBackup, restoreBackupEntries,
@@ -397,6 +431,10 @@ watch(() => appStore.activeTab, tab => {
 
 .btn-hero {
   min-height: 36px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
   padding: 6px 14px;
   border: 1px solid rgba(255, 255, 255, 0.35);
   border-radius: 9px;
@@ -405,6 +443,11 @@ watch(() => appStore.activeTab, tab => {
   font-size: 13px;
   font-weight: 600;
   cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.btn-hero:hover:not(:disabled) {
+  background: #f1f6fd;
 }
 
 .btn-hero--ghost {
@@ -412,13 +455,32 @@ watch(() => appStore.activeTab, tab => {
   color: #ffffff;
 }
 
+.btn-hero--ghost:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.22);
+}
+
 .btn-hero:disabled {
   opacity: 0.55;
   cursor: not-allowed;
 }
 
+.profile-error-bar {
+  margin-top: 16px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid rgba(254, 202, 202, 0.45);
+  border-radius: 12px;
+  background: rgba(153, 27, 27, 0.32);
+  color: #fff1f2;
+  font-size: 13px;
+}
+
 .profile-storage {
-  margin-top: 18px;
+  margin-top: 16px;
   padding: 14px 16px;
   border: 1px solid rgba(169, 210, 255, 0.35);
   border-radius: 12px;
@@ -451,6 +513,16 @@ watch(() => appStore.activeTab, tab => {
   transition: width 0.25s ease;
 }
 
+.profile-restore-note {
+  margin-top: 10px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: #cfe4ff;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
 .profile-filters {
   display: flex;
   flex-wrap: wrap;
@@ -467,6 +539,12 @@ watch(() => appStore.activeTab, tab => {
   font-size: 13px;
   font-weight: 600;
   cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.profile-filter:hover:not(.is-active) {
+  border-color: #c5d6eb;
+  color: var(--color-primary);
 }
 
 .profile-filter.is-active {
@@ -481,10 +559,53 @@ watch(() => appStore.activeTab, tab => {
   gap: 16px;
 }
 
+.profile-grid--single {
+  grid-template-columns: minmax(0, 1fr);
+}
+
 .profile-exp-card {
   display: flex;
   flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+.profile-exp-body {
+  display: flex;
+  flex-direction: column;
   gap: 12px;
+}
+
+.profile-exp-foot {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: auto;
+}
+
+.profile-grid--single .profile-exp-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
+  align-items: center;
+  gap: 20px;
+}
+
+.profile-grid--single .profile-exp-foot {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  padding-top: 12px;
+  border-top: 1px solid #edf2f7;
+}
+
+.profile-grid--single .profile-actions {
+  flex: 0 0 auto;
+}
+
+.profile-grid--single .profile-actions .btn-primary,
+.profile-grid--single .profile-actions .btn-secondary {
+  flex: 0 0 auto;
 }
 
 .profile-exp-head {
@@ -590,10 +711,21 @@ watch(() => appStore.activeTab, tab => {
 }
 
 .profile-help-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   color: var(--color-primary);
   font-size: 13px;
   font-weight: 600;
   white-space: nowrap;
+}
+
+.profile-help-chevron {
+  transition: transform 0.18s ease;
+}
+
+.profile-help-chevron.is-open {
+  transform: rotate(180deg);
 }
 
 .profile-help-content {
@@ -632,8 +764,23 @@ watch(() => appStore.activeTab, tab => {
 }
 
 @media (max-width: 820px) {
-  .profile-grid {
+  .profile-grid,
+  .profile-grid--single .profile-exp-body {
     grid-template-columns: 1fr;
+  }
+
+  .profile-grid--single .profile-exp-foot {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .profile-grid--single .profile-actions {
+    width: 100%;
+  }
+
+  .profile-grid--single .profile-actions .btn-primary,
+  .profile-grid--single .profile-actions .btn-secondary {
+    flex: 1;
   }
 }
 </style>

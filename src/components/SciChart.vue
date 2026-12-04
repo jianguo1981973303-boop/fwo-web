@@ -28,25 +28,34 @@
           class="btn-inline"
           @click="resetViewport"
         >
-          重置视野
+          <AppIcon name="rotate-ccw" :size="15" />
+          <span>重置视野</span>
         </button>
-        <button type="button" class="btn-inline" @click="stepZoom(1.35)">放大 +</button>
+        <button type="button" class="btn-inline" @click="stepZoom(1.35)">
+          <AppIcon name="zoom-in" :size="15" />
+          <span>放大</span>
+        </button>
         <button
           type="button"
           class="btn-inline"
           :disabled="viewport.zoom <= 1.01"
           @click="stepZoom(1 / 1.35)"
         >
-          缩小 −
+          <AppIcon name="zoom-out" :size="15" />
+          <span>缩小</span>
         </button>
-        <button type="button" class="btn-inline" @click="openExpanded">全屏查看</button>
+        <button type="button" class="btn-inline" @click="openExpanded">
+          <AppIcon name="maximize" :size="15" />
+          <span>全屏查看</span>
+        </button>
         <button
           type="button"
           class="btn-inline btn-inline--primary"
           :disabled="saving"
           @click="downloadPng"
         >
-          {{ saving ? '生成中…' : '保存高清图 (1600×1050)' }}
+          <AppIcon name="download" :size="15" />
+          <span>{{ saving ? '生成中…' : '保存高清图 (1600×1050)' }}</span>
         </button>
       </div>
     </div>
@@ -59,25 +68,36 @@
             <span>滚轮 / 双指缩放 · 拖拽平移 · 双击重置</span>
           </div>
           <div class="sci-chart__actions">
-            <button type="button" class="btn-inline" @click="stepZoom(1.35)">放大 +</button>
+            <button type="button" class="btn-inline" @click="stepZoom(1.35)">
+              <AppIcon name="zoom-in" :size="15" />
+              <span>放大</span>
+            </button>
             <button
               type="button"
               class="btn-inline"
               :disabled="viewport.zoom <= 1.01"
               @click="stepZoom(1 / 1.35)"
             >
-              缩小 −
+              <AppIcon name="zoom-out" :size="15" />
+              <span>缩小</span>
             </button>
-            <button type="button" class="btn-inline" @click="resetViewport">重置视野</button>
+            <button type="button" class="btn-inline" @click="resetViewport">
+              <AppIcon name="rotate-ccw" :size="15" />
+              <span>重置视野</span>
+            </button>
             <button
               type="button"
               class="btn-inline btn-inline--primary"
               :disabled="saving"
               @click="downloadPng"
             >
-              {{ saving ? '生成中…' : '保存高清图' }}
+              <AppIcon name="download" :size="15" />
+              <span>{{ saving ? '生成中…' : '保存高清图' }}</span>
             </button>
-            <button type="button" class="btn-inline" @click="closeExpanded">关闭 (Esc)</button>
+            <button type="button" class="btn-inline" @click="closeExpanded">
+              <AppIcon name="close" :size="15" />
+              <span>关闭 (Esc)</span>
+            </button>
           </div>
         </div>
         <div
@@ -114,6 +134,7 @@ import {
 } from '../utils/chartRenderer.js';
 import { triggerBrowserDownload } from '../utils/exporter.js';
 import { showToast } from '../state/appStore.js';
+import AppIcon from './AppIcon.vue';
 
 const props = defineProps({
   config: { type: Object, default: null },
@@ -431,6 +452,10 @@ onBeforeUnmount(() => {
 
 .btn-inline {
   min-height: 36px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
   padding: 0 13px;
   border: 1px solid #cbd5e1;
   border-radius: 8px;
@@ -514,6 +539,20 @@ onBeforeUnmount(() => {
 @media (max-width: 768px) {
   .sci-chart__frame {
     height: 340px;
+  }
+
+  .sci-chart__toolbar {
+    align-items: stretch;
+  }
+
+  .sci-chart__actions {
+    width: 100%;
+  }
+
+  .sci-chart__actions .btn-inline {
+    flex: 1 1 auto;
+    padding: 0 10px;
+    font-size: 12.5px;
   }
 
   .sci-chart__overlay {

@@ -19,11 +19,15 @@
             :class="{ 'is-active': appStore.activeTab === tab.key }"
             @click="navigateTab(tab.key)"
           >
-            {{ tab.label }}
+            <AppIcon :name="tab.icon" :size="15" />
+            <span>{{ tab.label }}</span>
           </button>
         </nav>
 
-        <span class="topbar-badge">纯浏览器本地计算 · 数据不上传</span>
+        <span class="topbar-badge">
+          <AppIcon name="shield" :size="13" />
+          <span>纯浏览器本地计算 · 数据不上传</span>
+        </span>
       </div>
     </header>
 
@@ -43,7 +47,9 @@
         :class="{ 'is-active': appStore.activeTab === tab.key }"
         @click="navigateTab(tab.key)"
       >
-        <span class="mobile-tab-icon" aria-hidden="true">{{ tab.icon }}</span>
+        <span class="mobile-tab-icon" aria-hidden="true">
+          <AppIcon :name="tab.icon" :size="19" />
+        </span>
         <span>{{ tab.label }}</span>
       </button>
     </nav>
@@ -54,7 +60,11 @@
       :class="`toast--${appStore.toast.tone}`"
       role="status"
     >
-      {{ appStore.toast.message }}
+      <AppIcon
+        :name="appStore.toast.tone === 'success' ? 'check-circle' : (appStore.toast.tone === 'error' ? 'alert' : 'info')"
+        :size="16"
+      />
+      <span>{{ appStore.toast.message }}</span>
     </div>
 
     <div v-if="appStore.modal.visible" class="modal-backdrop" @click.self="onBackdropClick">
@@ -85,16 +95,17 @@
 
 <script setup>
 import { appStore, closeModal, navigateTab } from './state/appStore.js';
+import AppIcon from './components/AppIcon.vue';
 import HomeView from './views/HomeView.vue';
 import CalculatorView from './views/CalculatorView.vue';
 import ResultView from './views/ResultView.vue';
 import ProfileView from './views/ProfileView.vue';
 
 const tabs = [
-  { key: 'home', label: '首页', icon: '⌂' },
-  { key: 'calculator', label: '实验计算', icon: '⊞' },
-  { key: 'result', label: '计算结果', icon: '◩' },
-  { key: 'profile', label: '我的历史', icon: '☰' }
+  { key: 'home', label: '首页', icon: 'home' },
+  { key: 'calculator', label: '实验计算', icon: 'calculator' },
+  { key: 'result', label: '计算结果', icon: 'chart' },
+  { key: 'profile', label: '我的历史', icon: 'history' }
 ];
 
 function onBackdropClick() {
