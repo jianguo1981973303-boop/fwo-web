@@ -111,13 +111,14 @@ export async function inspectExcelWorkbook(fileOrBytes, fileName, options = {}) 
 
     const sheets = Array.from(sheetNames, sheetName => {
       const rows = readSheetRows(XLSX, workbook.Sheets[sheetName]);
-      const { headers, suggestedDataStartRow } = parseTextTable(rows, name, { layoutPreviewRows: previewRows });
+      const { headers, suggestedDataStartRow, decimalNotation } =
+        parseTextTable(rows, name, { layoutPreviewRows: previewRows });
       const startIndex = Math.max(0, suggestedDataStartRow - 1);
       const hasNumericData = hasNumericRows(rows, startIndex);
       let suggestion;
       if (hasNumericData) {
         suggestion = typeof options.rateResolver === 'function'
-          ? options.rateResolver({ sheetName, fileName: name, rows, headers, startRow: suggestedDataStartRow })
+          ? options.rateResolver({ sheetName, fileName: name, rows, headers, startRow: suggestedDataStartRow, decimalNotation })
           : guessExcelHeatingRate(sheetName, name);
       }
 

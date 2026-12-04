@@ -1,22 +1,15 @@
+import { analyzeNumberColumn, looksNumeric, readNumericCell } from './importNumbers.js';
+import { isUnitCell } from './tgaUnits.js';
+
 const PREVIEW_ROWS = 50;
 const DELIMITERS = [',', '\t', ';', '  ', ' '];
-const DECIMAL_NUMBER = /^[+-]?(?:\d+(?:\.\d*|,\d+)?|[.,]\d+)(?:e[+-]?\d+)?$/i;
-const METADATA_LABEL = /^(?:#|(?:sample(?:\s+(?:name|id))?|instrument(?:\s+(?:name|model))?|operator|material|method|date|file(?:\s+name)?|comment|heating\s*rate|样品(?:名(?:称)?|编号)?|仪器(?:名称|型号)?|操作人(?:员)?|实验日期|实验名称|文件名|升温速率|备注)\s*(?:$|[:：=]))/i;
-const TEMPERATURE_LABEL = /温度|(?:^|[^a-z])temp(?:erature)?(?=$|[^a-z])|^t\s*[(\[/°℃]/i;
-const MASS_LABEL = /质量|重量|失重|(?:^|[^a-z])(?:mass|weight|tga?)(?=$|[^a-z])/i;
+const METADATA_LABEL = /^(?:#|(?:sample(?:\s+(?:name|id))?|instrument(?:\s+(?:name|model))?|operator|material|method|date|file(?:\s+name)?|comment|decimal|heating\s*rate|样品(?:名(?:称)?|编号)?|仪器(?:名称|型号)?|操作人(?:员)?|实验日期|实验名称|文件名|升温速率|备注)\s*(?:$|[:：=]))/i;
+const TEMPERATURE_LABEL = /温度|(?:^|[^a-z])temp(?:erature)?(?=$|[^a-z])|^t(?:$|\s*[(\[/°℃])/i;
+const MASS_LABEL = /质量|重量|失重|净重|(?:^|[^a-z])(?:mass|weight|tga?)(?=$|[^a-z])|^m(?:$|\s*[(\[/])/i;
 const COMMON_HEATING_RATES = new Set([1, 2, 2.5, 3, 4, 5, 7.5, 8, 10, 12.5, 15, 20, 25, 30, 40, 50]);
 
-function toFiniteNumber(value) {
-  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
-  if (typeof value !== 'string') return null;
-  const trimmed = value.trim();
-  if (!DECIMAL_NUMBER.test(trimmed)) return null;
-  const number = Number(trimmed.replace(',', '.'));
-  return Number.isFinite(number) ? number : null;
-}
-
 function countNumbers(row) {
-  return row.filter(cell => toFiniteNumber(cell) !== null).length;
+  return row.filter(looksNumeric).length;
 }
 
 export function hasNumericRows(rows, startIndex = 0, minimum = 5) {
@@ -28,17 +21,19 @@ export function hasNumericRows(rows, startIndex = 0, minimum = 5) {
 }
 
 function isMetadata(row) {
-  const firstCell = row.find(cell => cell.trim() !== '');
-  return firstCell !== undefined && METADATA_LABEL.test(firstCell.trim());
+  const firstCell = row.find(cell => String(cell ?? '').trim() !== '');
+  return firstCell !== undefined && METADATA_LABEL.test(String(firstCell).trim());
 }
 
-function readRows(text, delimiter, limit = Infinity) {
+function readRows(text, delimiter, limit = Infinity, rowNumbers = null) {
   const rows = [];
   const spaceDelimited = delimiter[0] === ' ';
   let row = [];
   let field = '';
   let quotedField = false;
   let inQuotes = false;
+  let lineNumber = 1;
+  let rowNumber = 1;
 
   function endField() {
     row.push(quotedField ? field : field.trim());
@@ -49,6 +44,7 @@ function readRows(text, delimiter, limit = Infinity) {
   function endRow() {
     if (!spaceDelimited || row.length === 0 || quotedField || field.trim()) endField();
     rows.push(row);
+    rowNumbers?.push(rowNumber);
     row = [];
   }
 
@@ -57,6 +53,10 @@ function readRows(text, delimiter, limit = Infinity) {
     if (inQuotes) {
       if (char !== '"') {
         field += char;
+        if (char === '\r' || char === '\n') {
+          if (char === '\r' && text[i + 1] === '\n') field += text[++i];
+          lineNumber++;
+        }
       } else if (text[i + 1] === '"') {
         field += '"';
         i++;
@@ -71,6 +71,7 @@ function readRows(text, delimiter, limit = Infinity) {
     } else if (char === '\r' || char === '\n') {
       endRow();
       if (char === '\r' && text[i + 1] === '\n') i++;
+      rowNumber = ++lineNumber;
     } else if (char === '"' && !quotedField && !field.trim()) {
       field = '';
       quotedField = true;
@@ -114,10 +115,15 @@ function guessDelimiter(text) {
 function suggestLayout(rows, limit = PREVIEW_ROWS) {
   const preview = rows.slice(0, limit);
   const numbers = preview.map(row => isMetadata(row) ? 0 : countNumbers(row));
+  const cellText = cell => String(cell ?? '').trim();
+  const isUnitRow = row => {
+    const cells = row.filter(cellText);
+    return cells.length > 0 && cells.every(isUnitCell);
+  };
   const isHeader = (row, index) => numbers[index] === 0 && !isMetadata(row) &&
-    row.filter(cell => cell.trim()).length >= 2;
+    row.filter(cellText).length >= 2 && !isUnitRow(row);
   let headerIndex = preview.findIndex(row => {
-    const temperatureCol = row.findIndex(cell => TEMPERATURE_LABEL.test(cell.trim()));
+    const temperatureCol = row.findIndex(cell => TEMPERATURE_LABEL.test(cellText(cell)));
     return temperatureCol >= 0 && countNumbers(row) === 0 &&
       row.some((cell, index) => index !== temperatureCol && MASS_LABEL.test(cell));
   });
@@ -138,6 +144,10 @@ function suggestLayout(rows, limit = PREVIEW_ROWS) {
   }
 
   const header = preview[headerIndex] || [];
+  const following = preview[headerIndex + 1];
+  const unitIndex = headerIndex >= 0 && following && following.length <= header.length &&
+    (dataIndex === -1 || headerIndex + 1 < dataIndex) && isUnitRow(following) ? headerIndex + 1 : -1;
+  const units = preview[unitIndex] || [];
   const dataRows = preview.slice(Math.max(dataIndex, 0));
   const width = dataRows.reduce((max, row, index) => {
     return dataIndex === -1 || numbers[dataIndex + index] >= 2 ? Math.max(max, row.length) : max;
@@ -145,8 +155,15 @@ function suggestLayout(rows, limit = PREVIEW_ROWS) {
 
   return {
     suggestedHeaderRow: headerIndex + 1,
-    suggestedDataStartRow: dataIndex === -1 ? headerIndex + 2 : dataIndex + 1,
-    headers: Array.from({ length: width }, (_, index) => (header[index] || '').trim() || `第${index + 1}列`)
+    suggestedUnitRow: unitIndex + 1,
+    suggestedDataStartRow: dataIndex === -1 ? Math.max(headerIndex, unitIndex) + 2 : dataIndex + 1,
+    headerRowCells: header.slice(),
+    unitRowCells: units.slice(),
+    headers: Array.from({ length: width }, (_, index) => {
+      const label = cellText(header[index]) || `第${index + 1}列`;
+      const unit = cellText(units[index]);
+      return unit ? `${label} [${unit.replace(/^[([{]\s*|\s*[)\]}]$/g, '')}]` : label;
+    })
   };
 }
 
@@ -227,10 +244,35 @@ function decodeTextBytes(input) {
   }
 }
 
+function readDecimalNotation(rows, startIndex) {
+  const declarations = new Set();
+  for (let i = 0; i < startIndex; i++) {
+    const match = rows[i]?.join(' ').match(/^\s*#?\s*decimal\s*[:：=]\s*(comma|point|dot)\s*$/i);
+    if (match) declarations.add(match[1].toLowerCase() === 'comma' ? 'comma' : 'point');
+  }
+  return declarations.size > 1 ? 'conflict' : declarations.values().next().value ?? null;
+}
+
+export function dataRowIndex(rows, startRow, rowNumbers) {
+  const rowNumber = Number(startRow);
+  if (!Number.isInteger(rowNumber) || rowNumber <= 1) return 0;
+  if (!rowNumbers) return rowNumber - 1;
+  const index = rowNumbers.findIndex(number => number >= rowNumber);
+  return index === -1 ? rows.length : index;
+}
+
 function parseTextTable(text, fileName = '', extra = {}) {
   const fromExcel = Array.isArray(text);
   const content = fromExcel ? '' : String(text == null ? '' : text).replace(/^\uFEFF/, '');
-  const rows = fromExcel ? text : readRows(content, guessDelimiter(content));
+  const rowNumbers = fromExcel ? null : [];
+  const rows = fromExcel ? text : readRows(content, guessDelimiter(content), Infinity, rowNumbers);
+  const layout = suggestLayout(rows, extra.layoutPreviewRows);
+  const decimalNotation = readDecimalNotation(rows, layout.suggestedDataStartRow - 1);
+  if (rowNumbers) {
+    for (const field of ['suggestedHeaderRow', 'suggestedUnitRow', 'suggestedDataStartRow']) {
+      layout[field] = rowNumbers[layout[field] - 1] ?? layout[field];
+    }
+  }
 
   return {
     fileName,
@@ -238,8 +280,10 @@ function parseTextTable(text, fileName = '', extra = {}) {
     sheetNames: [],
     activeSheetName: '',
     rows,
-    totalRows: rows.length,
-    ...suggestLayout(rows, extra.layoutPreviewRows),
+    rowNumbers,
+    totalRows: rowNumbers?.at(-1) ?? rows.length,
+    decimalNotation,
+    ...layout,
     detectedEncoding: extra.encoding || (fromExcel ? 'XLSX' : 'UTF-8'),
     encodingNotice: extra.encodingNotice || null,
     encodingWarning: content.includes('\uFFFD')
@@ -269,38 +313,51 @@ async function readTextFileFromBrowser(fileOrBytes, fileName) {
   }
 }
 
-function extractPointsFromTable(rows, { startRow = 1, tempColIndex = 0, massColIndex = 1 } = {}) {
+function extractPointsFromTable(rows, {
+  startRow = 1, tempColIndex = 0, massColIndex = 1, rowNumbers, decimalNotation, numberModes, massUnit
+} = {}) {
   const rawPoints = [];
   const skippedSamples = [];
   let skippedCount = 0;
-  const rowNumber = Number(startRow);
-  const startIndex = Number.isInteger(rowNumber) && rowNumber > 0 ? rowNumber - 1 : 0;
+  const startIndex = dataRowIndex(rows, startRow, rowNumbers);
+  const temp = analyzeNumberColumn(rows, tempColIndex, startIndex, {
+    declared: decimalNotation, choice: numberModes?.temp, rowNumbers
+  });
+  const mass = analyzeNumberColumn(rows, massColIndex, startIndex, {
+    declared: decimalNotation, choice: numberModes?.mass, rowNumbers
+  });
+  const numberIssues = [
+    ...(temp.unresolved ? [{ kind: 'temp', ...temp }] : []),
+    ...(mass.unresolved ? [{ kind: 'mass', ...mass }] : [])
+  ];
+  if (numberIssues.length) return { rawPoints, validCount: 0, skippedCount, skippedSamples, numberIssues };
 
   for (let i = startIndex; i < rows.length; i++) {
     const row = rows[i] || [];
-    const temp = toFiniteNumber(row[tempColIndex]);
-    const mass = toFiniteNumber(row[massColIndex]);
-    if (temp === null || mass === null) {
+    const temperature = readNumericCell(row[tempColIndex], temp.mode);
+    const value = readNumericCell(row[massColIndex], mass.mode);
+    const massMg = value !== null && massUnit === 'g' ? value * 1000 : value;
+    if (temperature === null || !Number.isFinite(massMg)) {
       skippedCount++;
-      if (skippedSamples.length < 5) skippedSamples.push(`第 ${i + 1} 行`);
+      if (skippedSamples.length < 5) skippedSamples.push(`第 ${rowNumbers?.[i] ?? i + 1} 行`);
     } else {
-      rawPoints.push({ temp, mass });
+      rawPoints.push({ temp: temperature, mass: massMg });
     }
   }
 
-  return { rawPoints, validCount: rawPoints.length, skippedCount, skippedSamples };
+  return { rawPoints, validCount: rawPoints.length, skippedCount, skippedSamples, numberIssues };
 }
 
 function guessHeatingRateFromFileName(fileName) {
   const name = String(fileName || '').split(/[\\/]/).pop().replace(/\.(?:csv|txt|xlsx)$/i, '');
   const withUnit = name.match(/(?:^|[^\d.,])(\d+(?:[.,]\d+)?)\s*(?:k|°\s*c|℃)\s*[_ -]?\s*(?:min(?=$|[^a-z])|分钟)/i);
   if (withUnit) {
-    const rate = toFiniteNumber(withUnit[1]);
+    const rate = readNumericCell(withUnit[1], 'comma');
     return rate > 0 ? rate : null;
   }
 
   const suffix = name.match(/(?:^|[_ -])(\d+(?:[.,]\d+)?)$/);
-  const rate = suffix ? toFiniteNumber(suffix[1]) : null;
+  const rate = suffix ? readNumericCell(suffix[1], 'comma') : null;
   return COMMON_HEATING_RATES.has(rate) ? rate : null;
 }
 

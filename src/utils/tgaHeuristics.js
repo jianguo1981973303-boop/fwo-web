@@ -1,20 +1,21 @@
 import { linearRegression } from '../core/fwo.js';
+import { dataRowIndex } from './fileParser.js';
+import { analyzeNumberColumn, looksNumeric, readNumericCell } from './importNumbers.js';
+import { analyzeColumnUnits, normalizeLabel as normalizeText, temperatureUnit } from './tgaUnits.js';
 
 const COMMON_RATES = [1, 2, 2.5, 3, 4, 5, 7.5, 8, 10, 12.5, 15, 20, 25, 30, 40, 50];
-const DECIMAL_NUMBER = /^[+-]?(?:\d+(?:\.\d*|,\d+)?|[.,]\d+)(?:e[+-]?\d+)?$/i;
 
 const SAMPLE_TEMP_LABEL = /样品\s*温度|(?<![a-z])sample[\s_-]*temp(?:erature)?(?![a-z])/i;
 const PROGRAM_TEMP_LABEL = /程序\s*温度|(?<![a-z])program[\s_-]*temp(?:erature)?(?![a-z])/i;
 const TEMP_LABEL = /温度|(?<![a-z])temp(?:erature)?(?![a-z])|^t(?:$|\s*[(\[/]?\s*(?:(?:°\s*)?c(?![a-z])|k(?:elvin)?(?![a-z])|开尔文))/i;
 const OTHER_TEMP_LABEL = /炉体|炉膛|炉温|参比|(?<![a-z])(?:furnace|reference)(?![a-z])/i;
-const KELVIN_UNIT = /(?:开尔文|(?<![a-z])k(?:elvin)?(?![a-z]))(?!\s*[/_·⋅]?\s*(?:min(?:ute)?s?(?![a-z])|分钟))/i;
 const TIME_LABEL = /时间|(?<![a-z])time(?![a-z])/i;
 const MASS_DISTRACTOR = /气体|流量|流速|基线|参比|热流|微分|导数|(?<![a-z])(?:flow|purge|gas|baseline|reference|dsc|dta|dtg)(?![a-z])|(?<![a-z])deriv/i;
 const BLANK_LABEL = /空白|(?<![a-z])blank(?![a-z])/i;
 const CORRECTED_MASS_LABEL = /(?:扣|减)空白.*(?:质量|重量)/;
 const UNSUBTRACTED_MASS_LABEL = /未减.*(?:质量|重量|(?<![a-z])(?:mass|weight)(?![a-z]))/i;
 const RAW_LABEL = /未减|(?<![a-z])(?:raw|unsubtracted)(?![a-z])/i;
-const MASS_LABEL = /质量|重量|净重|(?<![a-z])(?:mass|weight)(?![a-z])/i;
+const MASS_LABEL = /质量|重量|净重|(?<![a-z])(?:mass|weight)(?![a-z])|^m(?:$|\s*[(\[/])/i;
 const LOSS_LABEL = /失重率|(?<![a-z])loss(?![a-z])/i;
 const TG_PERCENT_LABEL = /(?:剩余质量|(?<![a-z])tg)\s*[(\[/]?\s*%/i;
 const WT_PERCENT_LABEL = /(?<![a-z])wt\s*[(\[/]?\s*%/i;
@@ -27,24 +28,6 @@ const RATE_WITH_UNIT = /(?<![\d.,])(\d+(?:[.,]\d+)?)\s*(?:k|°\s*c)\s*(?:[/_]?\s
 const RATE_WITH_LABEL = /(?:升温速率|速率|(?<![a-z])(?:β|beta))\s*(?:[:=_]\s*)?(\d+(?:[.,]\d+)?)(?![\d.,])/gi;
 const STANDALONE_K_RATE = /(?<![a-z\d.,])(\d+(?:[.,]\d+)?)\s*k(?![a-z\d])/gi;
 const RATE_SUFFIX = /(?:^|[_\s-])(\d+(?:[.,]\d+)?)\s*$/g;
-
-function normalizeText(value) {
-  return String(value ?? '').normalize('NFKC').trim();
-}
-
-function toFiniteNumber(value) {
-  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
-  if (typeof value !== 'string') return null;
-  const text = value.trim();
-  if (!DECIMAL_NUMBER.test(text)) return null;
-  const number = Number(text.replace(',', '.'));
-  return Number.isFinite(number) ? number : null;
-}
-
-function dataStartIndex(startRow) {
-  const rowNumber = Number(startRow);
-  return Number.isInteger(rowNumber) && rowNumber > 0 ? rowNumber - 1 : 0;
-}
 
 function assessMassColumn(header, rows, startIndex, index, positional = false) {
   if (MASS_DISTRACTOR.test(header)) return null;
@@ -63,14 +46,19 @@ function assessMassColumn(header, rows, startIndex, index, positional = false) {
   let count = 0;
   let min = Infinity;
   let max = -Infinity;
+  let hasAmbiguity = false;
   for (let i = startIndex; i < rows.length; i += 1) {
-    const value = toFiniteNumber(rows[i]?.[index]);
-    if (value === null) continue;
+    const cell = rows[i]?.[index];
+    const value = readNumericCell(cell);
+    if (value === null && !looksNumeric(cell)) continue;
     count += 1;
-    min = Math.min(min, value);
-    max = Math.max(max, value);
+    if (value === null) hasAmbiguity = true;
+    else {
+      min = Math.min(min, value);
+      max = Math.max(max, value);
+    }
   }
-  if (rows.length && (count < 5 || min === max)) return null;
+  if (rows.length && (count < 5 || (!hasAmbiguity && min === max))) return null;
 
   if (mass && !percent && !loss) return { priority: 1, type: 'mass_mg' };
   if (loss) return { priority: 2, type: 'loss_percent' };
@@ -82,8 +70,7 @@ function assessMassColumn(header, rows, startIndex, index, positional = false) {
   return null;
 }
 
-export function detectTgaColumns(headers, rows = [], startRow = 1) {
-  const labels = Array.from(headers ?? [], normalizeText);
+function findTemperatureAndTime(labels) {
   const programTempColIndex = labels.findIndex(label => PROGRAM_TEMP_LABEL.test(label));
   const timeColIndex = labels.findIndex(label => TIME_LABEL.test(label));
   let tempColIndex = labels.findIndex(label => SAMPLE_TEMP_LABEL.test(label) && !OTHER_TEMP_LABEL.test(label));
@@ -92,8 +79,14 @@ export function detectTgaColumns(headers, rows = [], startRow = 1) {
       !PROGRAM_TEMP_LABEL.test(label) && !OTHER_TEMP_LABEL.test(label));
   }
   if (tempColIndex < 0) tempColIndex = programTempColIndex;
+  return { timeColIndex, tempColIndex, programTempColIndex };
+}
 
-  const startIndex = dataStartIndex(startRow);
+export function detectTgaColumns(headers, rows = [], startRow = 1) {
+  const labels = Array.from(headers ?? [], normalizeText);
+  const temperatureColumns = findTemperatureAndTime(labels);
+  let tempColIndex = temperatureColumns.tempColIndex;
+  const startIndex = dataRowIndex(rows, startRow);
   let massColIndex = -1;
   let mass;
   for (let index = 0; index < labels.length; index += 1) {
@@ -118,16 +111,24 @@ export function detectTgaColumns(headers, rows = [], startRow = 1) {
   return {
     tempColIndex,
     massColIndex,
-    timeColIndex,
-    programTempColIndex,
+    timeColIndex: temperatureColumns.timeColIndex,
+    programTempColIndex: temperatureColumns.programTempColIndex,
     suggestedMassType: mass?.type ?? 'mass_mg',
-    suggestedTempUnit: KELVIN_UNIT.test(labels[tempColIndex] ?? '') ? 'K' : 'C'
+    suggestedTempUnit: temperatureUnit(labels[tempColIndex]) ?? 'C'
   };
+}
+
+export function analyzeTgaColumns(table) {
+  const startIndex = dataRowIndex(table.rows, table.suggestedDataStartRow, table.rowNumbers);
+  const columns = detectTgaColumns(table.headers, table.rows, startIndex + 1);
+  const temp = analyzeColumnUnits(table, columns.tempColIndex, 'temp');
+  const mass = analyzeColumnUnits(table, columns.massColIndex, 'mass');
+  return { ...columns, temp, mass, suggestedMassType: mass.conflict ? mass.massType : columns.suggestedMassType };
 }
 
 function matchRate(text, pattern, commonOnly = false) {
   for (const [, value] of text.matchAll(pattern)) {
-    const rate = toFiniteNumber(value);
+    const rate = readNumericCell(value, 'comma');
     if (rate > 0 && (!commonOnly || COMMON_RATES.includes(rate))) return rate;
   }
   return null;
@@ -161,26 +162,59 @@ function nearestCommonRate(rate) {
 
 function timeUnitFromHeader(header) {
   const suffix = normalizeText(header).split(TIME_LABEL).at(-1).trim().toLowerCase();
-  const unit = suffix.replace(/^[\s(_\[/·-]+|[\s)\]]+$/g, '');
-  if (!unit) return /^(?:时间|time)$/i.test(normalizeText(header)) ? '' : 'unknown';
-  if (/^(h|hrs?|hours?|小时)$/.test(unit)) return 'h';
-  if (/^(m|min(?:ute)?s?|分|分钟)$/.test(unit)) return 'min';
-  if (/^(s|secs?|seconds?|秒)$/.test(unit)) return 's';
-  return 'unknown';
+  const parts = suffix.split(/[\s()[\]_/·-]+/).filter(Boolean);
+  if (!parts.length) return /^(?:时间|time)$/i.test(normalizeText(header)) ? '' : 'unknown';
+  const units = new Set(parts.map(unit => {
+    if (/^(h|hrs?|hours?|小时)$/.test(unit)) return 'h';
+    if (/^(m|min(?:ute)?s?|分|分钟)$/.test(unit)) return 'min';
+    if (/^(s|secs?|seconds?|秒)$/.test(unit)) return 's';
+    return 'unknown';
+  }));
+  return units.size === 1 ? units.values().next().value : 'unknown';
 }
 
-export function estimateHeatingRateFromRows(rows, headers = [], startRow = 1, mappedTempCol = null) {
-  const none = { rate: null, confidence: 'none', timeUnit: 'unknown' };
-  const { timeColIndex, tempColIndex, programTempColIndex } = detectTgaColumns(headers, rows, startRow);
-  const regressionTempCol = mappedTempCol ?? (programTempColIndex >= 0 ? programTempColIndex : tempColIndex);
+function followsSingleRamp(times, temperatures, slope) {
+  const window = Math.max(2, Math.floor((times.length - 1) / 20));
+  let flatIntervals = 0;
+  for (let i = 1; i < times.length; i++) {
+    if (times[i] <= times[i - 1] || temperatures[i] < temperatures[i - 1]) return false;
+    flatIntervals = temperatures[i] === temperatures[i - 1] ? flatIntervals + 1 : 0;
+    if (flatIntervals >= 3) return false;
+    if (i < window) continue;
+    const local = (temperatures[i] - temperatures[i - window]) / (times[i] - times[i - window]);
+    // A high global R² can still hide a change in ramp rate or an isothermal hold.
+    if (Math.abs(local - slope) > slope * 0.15) return false;
+  }
+  return true;
+}
+
+export function analyzeHeatingRateFromRows(rows, headers = [], startRow = 1, mappedTempCol = null, options = {}) {
+  const { timeColIndex, tempColIndex, programTempColIndex } = findTemperatureAndTime(headers.map(normalizeText));
+  const explicitUnit = timeColIndex >= 0 ? timeUnitFromHeader(headers[timeColIndex]) : null;
+  const hasKnownUnit = Boolean(explicitUnit && explicitUnit !== 'unknown');
+  const none = { rate: null, confidence: 'none', timeUnit: 'unknown', timeColIndex,
+    hasKnownUnit, continuous: false, r2: null, verifiedRate: null };
+  const regressionTempCol = mappedTempCol ?? (programTempColIndex >= 0 ? programTempColIndex :
+    tempColIndex >= 0 ? tempColIndex : options.fallbackTempCol ?? -1);
   if (timeColIndex < 0 || regressionTempCol < 0 || timeColIndex === regressionTempCol) return none;
 
+  const startIndex = dataRowIndex(rows, startRow, options.rowNumbers);
+  const timeFormat = analyzeNumberColumn(rows, timeColIndex, startIndex, { declared: options.decimalNotation });
+  const tempFormat = analyzeNumberColumn(rows, regressionTempCol, startIndex, {
+    declared: options.decimalNotation,
+    choice: regressionTempCol === options.fallbackTempCol ? options.numberModes?.temp : null
+  });
+  if (timeFormat.unresolved || tempFormat.unresolved) return none;
   const times = [];
   const temperatures = [];
-  for (let i = dataStartIndex(startRow); i < rows.length; i += 1) {
-    const time = toFiniteNumber(rows[i]?.[timeColIndex]);
-    const temperature = toFiniteNumber(rows[i]?.[regressionTempCol]);
+  let lastIndex = null;
+  let gap = false;
+  for (let i = startIndex; i < rows.length; i += 1) {
+    const time = readNumericCell(rows[i]?.[timeColIndex], timeFormat.mode);
+    const temperature = readNumericCell(rows[i]?.[regressionTempCol], tempFormat.mode);
     if (time === null || temperature === null) continue;
+    if (lastIndex !== null && i > lastIndex + 1) gap = true;
+    lastIndex = i;
     times.push(time);
     temperatures.push(temperature);
   }
@@ -191,25 +225,37 @@ export function estimateHeatingRateFromRows(rows, headers = [], startRow = 1, ma
   const { ok, slope, r2 } = linearRegression(times.slice(trim, end), temperatures.slice(trim, end));
   if (!ok || slope <= 0 || !(r2 >= 0.85)) return none;
 
-  const explicitUnit = timeUnitFromHeader(headers[timeColIndex]);
   if (explicitUnit === 'unknown') return none;
   const timeUnit = explicitUnit || (slope < 1 && nearestCommonRate(slope * 60) !== null ? 's' : 'min');
-  const rate = timeUnit === 'h' ? slope / 60 : timeUnit === 's' ? slope * 60 : slope;
+  const inMinutes = value => timeUnit === 'h' ? value / 60 : timeUnit === 's' ? value * 60 : value;
+  const rate = inMinutes(slope);
   if (rate < 0.5 || rate > 200) return none;
+  const full = linearRegression(times, temperatures);
+  const continuous = full.ok && full.slope > 0 && !gap && followsSingleRamp(times, temperatures, full.slope);
+  const measured = inMinutes(full.slope);
+  const verifiedRate = hasKnownUnit && continuous && full.r2 >= 0.98 && measured >= 0.5 && measured <= 200
+    ? Number(measured.toPrecision(12)) : null;
   return {
     rate: nearestCommonRate(rate) ?? Number(rate.toFixed(1)),
     confidence: r2 >= 0.98 ? 'high' : 'low',
-    timeUnit
+    timeUnit, timeColIndex, hasKnownUnit, continuous, r2: full.r2, verifiedRate
   };
 }
 
-export function resolveSheetHeatingRate({ sheetName = '', fileName = '', rows = [], headers = [], startRow = 1, mappedTempCol = null } = {}) {
+export function estimateHeatingRateFromRows(rows, headers = [], startRow = 1, mappedTempCol = null) {
+  const { rate, confidence, timeUnit } = analyzeHeatingRateFromRows(rows, headers, startRow, mappedTempCol);
+  return { rate, confidence, timeUnit };
+}
+
+export function resolveSheetHeatingRate({
+  sheetName = '', fileName = '', rows = [], headers = [], startRow = 1, mappedTempCol = null, decimalNotation
+} = {}) {
   const sheetRate = guessHeatingRateFromText(sheetName);
   if (sheetRate !== null) return { rate: sheetRate, source: 'sheet' };
 
   const fileRate = guessHeatingRateFromText(fileName);
   if (fileRate !== null) return { rate: fileRate, source: 'file' };
 
-  const { rate } = estimateHeatingRateFromRows(rows, headers, startRow, mappedTempCol);
+  const { verifiedRate: rate } = analyzeHeatingRateFromRows(rows, headers, startRow, mappedTempCol, { decimalNotation });
   return { rate, source: rate === null ? null : 'estimated' };
 }

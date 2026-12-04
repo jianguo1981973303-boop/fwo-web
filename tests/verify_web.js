@@ -314,7 +314,9 @@ await runTest('8. 完整表估算复核预览，保留手填，名称冲突可�
   const preview = { rateSource: 'estimated', suggestedRate: 5 };
   assert.equal(reviewRate(table, mapping, preview).rateText, '');
   assert.match(reviewRate(table, mapping, preview).rateNote, /5.*20/);
-  assert.deepEqual(reviewRate(table, mapping, preview, '8').suggestion, {rate:20,source:'estimated'});
+  const manual = reviewRate(table, mapping, preview, '8');
+  assert.equal(manual.rateText, '8');
+  assert.equal(manual.suggestion, null, '多段升温曲线不能提供可直接采用的估算值');
   const differentTemperatures = { ...table, headers: ['Time(min)', 'Program Temp(C)', 'Sample Temp(C)'],
     rows: Array.from({length: 100}, (_, i) => [i, 40 + 5 * i, 40 + 2 * i]) };
   assert.equal(reviewRate(differentTemperatures, mapping).rateText, '5');

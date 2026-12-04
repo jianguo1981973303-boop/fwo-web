@@ -168,7 +168,15 @@
               </div>
               <span class="muted tabular">{{ runRowCount(run) }} 行</span>
             </div>
-            <div v-if="run.rateNote" class="alert-box alert-warning">{{ run.rateNote }}</div>
+            <div v-if="run.rateNote || run.suggestion" class="alert-box alert-warning calc-suggestion-box">
+              <div v-if="run.rateNote">{{ run.rateNote }}</div>
+              <div v-if="run.suggestion" class="calc-suggestion-actions">
+                <button type="button" class="btn-primary btn-sm" :disabled="importing" @click="adoptSuggestion(run)">
+                  {{ run.suggestion.source === 'estimated' ? '采用估算值' : '采用标注值' }} {{ run.suggestion.rate }} K/min
+                </button>
+                <button type="button" class="btn-secondary btn-sm" @click="ignoreSuggestion(run)">忽略建议</button>
+              </div>
+            </div>
             <div class="calc-run-controls">
               <div class="field" style="flex: 1">
                 <label class="field-label calc-rate-label">
@@ -245,12 +253,13 @@
           <label class="field">升温速率 β（K/min） · {{ rateSourceLabels[activeRun.rateSource] || '待填写' }}
             <input v-model="activeRun.rateText" class="input tabular" inputmode="decimal" :disabled="sheetLoading" @input="onRateEdited(activeRun)">
           </label>
-          <p v-if="activeRun.rateNote" class="alert-box alert-warning">{{ activeRun.rateNote }}</p>
-          <div v-if="activeRun.suggestion" class="alert-box alert-warning calc-suggestion-box">
-            <div>当前手填 {{ activeRun.rateText }} K/min，新表建议 {{ activeRun.suggestion.rate }} K/min（{{ rateSourceLabels[activeRun.suggestion.source] }}）。</div>
-            <div class="calc-suggestion-actions">
-              <button type="button" class="btn-primary btn-sm" @click="adoptSuggestion(activeRun)">采用新建议</button>
-              <button type="button" class="btn-secondary btn-sm" @click="activeRun.suggestion = null">保留手填值</button>
+          <div v-if="activeRun.rateNote || activeRun.suggestion" class="alert-box alert-warning calc-suggestion-box">
+            <div v-if="activeRun.rateNote">{{ activeRun.rateNote }}</div>
+            <div v-if="activeRun.suggestion" class="calc-suggestion-actions">
+              <button type="button" class="btn-primary btn-sm" :disabled="sheetLoading" @click="adoptSuggestion(activeRun)">
+                {{ activeRun.suggestion.source === 'estimated' ? '采用估算值' : '采用标注值' }} {{ activeRun.suggestion.rate }} K/min
+              </button>
+              <button type="button" class="btn-secondary btn-sm" @click="ignoreSuggestion(activeRun)">忽略建议</button>
             </div>
           </div>
           <template v-if="activeCheck.isFile">
@@ -277,7 +286,7 @@
                 type="number"
                 min="1"
                 :disabled="sheetLoading"
-                @input="onMappingEdited"
+                @input="onStartRowEdited"
               />
               <span class="muted">从第 1 行计数，填写第一行数值所在行号。</span>
             </div>
@@ -324,6 +333,7 @@
 
           <div class="field">
             <label class="field-label">温度单位</label>
+            <span v-if="activeCheck.isFile" class="muted">{{ activeCheck.tempUnitNote }}</span>
             <div class="radio-row">
               <label class="radio-item">
                 <input
@@ -350,16 +360,27 @@
 
           <div class="field">
             <label class="field-label">质量类型</label>
+            <span v-if="activeCheck.isFile" class="muted">{{ activeCheck.massUnitNote }}</span>
             <div class="radio-row">
               <label class="radio-item">
                 <input
                   type="radio"
                   value="mass_mg"
-                  :checked="activeRun.input.massType === 'mass_mg'"
+                  :checked="activeRun.input.massType === 'mass_mg' && activeRun.mapping?.massUnit !== 'g'"
                   :disabled="sheetLoading"
                   @change="onUnitChange('massType', 'mass_mg')"
                 />
                 样品质量 mg
+              </label>
+              <label v-if="activeCheck.isFile" class="radio-item">
+                <input
+                  type="radio"
+                  value="g"
+                  :checked="activeRun.input.massType === 'mass_mg' && activeRun.mapping.massUnit === 'g'"
+                  :disabled="sheetLoading"
+                  @change="onUnitChange('massType', 'g')"
+                />
+                样品质量 g
               </label>
               <label class="radio-item">
                 <input
@@ -384,14 +405,59 @@
             </div>
           </div>
 
+          <div v-if="activeCheck.unitConflicts.length" class="alert-box alert-error stack-sm calc-import-review">
+            <strong>表头单位或信号冲突</strong>
+            <div v-for="issue in activeCheck.unitConflicts" :key="issue.kind" class="stack-sm">
+              <div>第 {{ activeRun.table.suggestedHeaderRow }} 行「{{ issue.headerCell }}」与第 {{ activeRun.table.suggestedUnitRow }} 行「{{ issue.unitCell }}」不一致。</div>
+              <button type="button" class="btn-secondary btn-sm" :disabled="sheetLoading" @click="confirmUnit(issue.kind)">
+                确认{{ issue.kind === 'temp' ? '温标' : '质量设置' }}为 {{ currentUnitLabel(activeRun, issue.kind) }}
+              </button>
+            </div>
+          </div>
+
+          <div v-if="activeCheck.numberIssues.length" class="alert-box alert-error stack-sm calc-import-review">
+            <strong>确认数字写法</strong>
+            <label v-for="issue in activeCheck.numberIssues" :key="issue.kind" class="field">
+              <span>{{ issue.kind === 'temp' ? '温度列' : '质量列' }}的 {{ issue.count }} 个值有两种解释</span>
+              <span v-for="example in issue.examples" :key="example.row">
+                第 {{ example.row }} 行「{{ example.raw }}」可读为 {{ example.asDecimal }} 或 {{ example.asThousands }}
+              </span>
+              <select v-model="activeRun.mapping.numberChoices[issue.kind]" class="select" :disabled="sheetLoading">
+                <option value="">选择这列的解释</option>
+                <option value="comma">逗号是小数符号</option>
+                <option value="grouped">逗号是千位分隔符</option>
+              </select>
+            </label>
+            <button type="button" class="btn-primary btn-sm"
+              :disabled="sheetLoading || activeCheck.numberIssues.some(issue => !activeRun.mapping.numberChoices[issue.kind])"
+              @click="confirmNumberModes">确认数字写法</button>
+          </div>
+
           <button
+            v-if="activeCheck.isFile"
             type="button"
             class="btn-secondary btn-block"
             :disabled="sheetLoading"
             @click="applyMappingToAll"
           >
-            {{ activeCheck.isFile ? '将当前列与单位配置一键应用到全部实验数据' : '将当前单位一键应用到全部实验数据' }}
+            将当前列与单位配置一键应用到全部实验数据
           </button>
+          <div v-if="batchSummary" class="alert-box alert-info stack-sm calc-import-review" aria-live="polite">
+            <strong>已应用 {{ batchSummary.applied }} 炉，待确认 {{ batchSummary.pending.length }} 炉，已跳过 {{ batchSummary.skipped.length }} 炉</strong>
+            <div>来源「{{ batchSummary.sourceName }}」</div>
+            <template v-if="batchSummary.pending.length">
+              <div v-for="item in batchSummary.pending" :key="item.key">{{ item.name }} · {{ item.reason }}</div>
+              <div>确认后将使用 {{ batchSummary.tempUnit }} 和 {{ batchSummary.massUnit }}，各表保留自己的数据起始行。</div>
+              <div class="calc-suggestion-actions">
+                <button type="button" class="btn-primary btn-sm" :disabled="sheetLoading" @click="confirmBatchUnits(true)">批量确认继承单位</button>
+                <button type="button" class="btn-secondary btn-sm" @click="confirmBatchUnits(false)">保留原配置</button>
+              </div>
+            </template>
+            <details v-if="batchSummary.skipped.length">
+              <summary>查看跳过原因</summary>
+              <div v-for="item in batchSummary.skipped" :key="item.key">{{ item.name }} · {{ item.reason }}</div>
+            </details>
+          </div>
         </section>
 
         <section class="card stack">
@@ -852,19 +918,21 @@
 </template>
 
 <script setup>
-import { computed, onMounted, reactive, ref, watch } from 'vue';
+import { computed, markRaw, onMounted, reactive, ref, watch } from 'vue';
 import AppIcon from '../components/AppIcon.vue';
 import TempRangeFields from '../components/TempRangeFields.vue';
 import { reviewRate } from '../utils/importRates.js';
+import { checkFileMapping, planBatchMapping } from '../utils/importMapping.js';
 import { adaptWebResult, formatAlpha } from '../utils/webResult.js';
 import ExcelSheetPicker from '../components/ExcelSheetPicker.vue';
 import { processCurveConversion } from '../core/conversion.js';
 import { generateAlphaList } from '../core/interpolation.js';
 import { runFwoPipeline } from '../core/pipeline.js';
 import { getMockExperiment } from '../core/mockData.js';
-import { extractPointsFromTable, hasNumericRows, readTextFileFromBrowser } from '../utils/fileParser.js';
+import { dataRowIndex, hasNumericRows, readTextFileFromBrowser } from '../utils/fileParser.js';
 import { inspectExcelWorkbook, readExcelSheetsBatch } from '../utils/excelAdapter.js';
-import { detectTgaColumns, resolveSheetHeatingRate } from '../utils/tgaHeuristics.js';
+import { analyzeTgaColumns, resolveSheetHeatingRate } from '../utils/tgaHeuristics.js';
+import { analyzeColumnUnits } from '../utils/tgaUnits.js';
 import { appStore, navigateTab, showModal, showToast } from '../state/appStore.js';
 
 const stepLabels = ['导入数据', '数据体检', '参数设置', '开始计算'];
@@ -903,12 +971,15 @@ function defaultTitle(date = new Date()) {
 
 function initTableMapping(table) {
   const { headers, rows, suggestedDataStartRow } = table;
-  const { tempColIndex, massColIndex, suggestedTempUnit, suggestedMassType } =
-    detectTgaColumns(headers, rows, suggestedDataStartRow);
+  const { tempColIndex, massColIndex, temp, mass, suggestedMassType } = analyzeTgaColumns(table);
   return {
     columnCount: rows.reduce((max, row) => Math.max(max, row.length), headers.length),
-    mapping: { startRow: asText(suggestedDataStartRow), tempColIndex, massColIndex },
-    suggestedTempUnit,
+    mapping: {
+      startRow: asText(suggestedDataStartRow), tempColIndex, massColIndex,
+      massUnit: suggestedMassType === 'mass_mg' ? (mass.unit === 'g' ? 'g' : 'mg') : '%',
+      confirmedUnits: {}, unitSources: {}, numberChoices: {}, numberModes: {}
+    },
+    suggestedTempUnit: temp.unit ?? 'C',
     suggestedMassType
   };
 }
@@ -949,7 +1020,7 @@ function createFileRun(table, { previews = [], manualValue = null, workbookId = 
     workbookFirst,
     sheetName,
     sourceKey: workbookId ? excelSourceKey(workbookId, sheetName) : null,
-    table,
+    table: markRaw(table),
     rawBytes: table.rawBytes ?? null,
     columnCount,
     mapping,
@@ -975,40 +1046,23 @@ function parseManualPoints(text) {
 }
 
 function extractEntry(entry) {
-  const errors = [];
   const warnings = [];
-  let rawPoints = [];
-  let skippedCount = 0;
-
-  if (entry.table) {
-    const startRow = readNum(entry.mapping.startRow);
-    const validStart = Number.isInteger(startRow) && startRow >= 1 && startRow <= Math.max(1, entry.table.totalRows);
-    const tempCol = entry.mapping.tempColIndex;
-    const massCol = entry.mapping.massColIndex;
-    if (!validStart) errors.push('请填写有效的数据起始行号。');
-    if (tempCol < 0 || tempCol >= entry.columnCount) errors.push('请选择温度列。');
-    if (massCol < 0 || massCol >= entry.columnCount) errors.push('请选择质量列。');
-    if (tempCol >= 0 && tempCol === massCol) errors.push('温度列和质量列不能相同。');
-
-    if (!errors.length) {
-      const extracted = extractPointsFromTable(entry.table.rows, {
-        startRow,
-        tempColIndex: tempCol,
-        massColIndex: massCol
-      });
-      rawPoints = extracted.rawPoints;
-      skippedCount = extracted.skippedCount;
-      if (skippedCount > 0) {
-        const sampleText = extracted.skippedSamples.length ? `（如 ${extracted.skippedSamples.join('、')}）` : '';
-        warnings.push(`跳过 ${skippedCount} 行非数字或空白记录${sampleText}。`);
-      }
-    }
-  } else {
-    rawPoints = Array.isArray(entry.input.rawPoints) ? entry.input.rawPoints : [];
-    skippedCount = entry.manualSkipped || 0;
+  if (!entry.table) {
+    return {
+      rawPoints: entry.input.rawPoints ?? [], skippedCount: entry.manualSkipped || 0,
+      errors: [], warnings, unitConflicts: [], numberIssues: []
+    };
   }
 
-  return { rawPoints, skippedCount, errors, warnings };
+  const check = checkFileMapping(entry.table, entry.mapping, entry.columnCount);
+  if (check.skippedCount > 0) {
+    const sampleText = check.skippedSamples.length ? `（如 ${check.skippedSamples.join('、')}）` : '';
+    warnings.push(`跳过 ${check.skippedCount} 行非数字或空白记录${sampleText}。`);
+  }
+  if (entry.mapping.tempColIndex >= 0 && check.temp.source === 'default' && !entry.mapping.unitSources.temp) {
+    warnings.push('温度列未标注温标，当前默认按 ℃ 处理，请核对仪器原表。');
+  }
+  return { ...check, warnings };
 }
 
 function inspectEntry(entry, extracted, tempRange) {
@@ -1017,7 +1071,7 @@ function inspectEntry(entry, extracted, tempRange) {
     ...entry.input, heatingRate: readNum(entry.rateText), rawPoints
   }, { tempRange });
   return {
-    rawPoints, skippedCount, validCount: rawPoints.length, conversion,
+    ...extracted, rawPoints, skippedCount, validCount: rawPoints.length, conversion,
     errors: [...extracted.errors, ...(conversion?.errors || [])],
     warnings: [...extracted.warnings, ...(conversion?.warnings || [])],
     encodingNotice: entry.table?.encodingNotice, encodingWarning: entry.table?.encodingWarning
@@ -1044,6 +1098,7 @@ const calculating = ref(false);
 const manualOpen = ref(false);
 const manualError = ref('');
 const sheetError = ref('');
+const batchSummary = ref(null);
 const notice = ref('');
 const importErrors = ref([]);
 const calculationErrors = ref([]);
@@ -1126,13 +1181,31 @@ const activeRun = computed(() => {
   return runs.value.find(r => r.key === selectedKey.value) || runs.value[0] || null;
 });
 
+function currentUnitLabel(run, kind) {
+  if (kind === 'temp') return run.input.tempUnit === 'K' ? 'K' : '℃';
+  if (run.input.massType === 'tg_percent') return '剩余质量 TG%';
+  if (run.input.massType === 'loss_percent') return '失重率 %';
+  return run.mapping?.massUnit ?? 'mg';
+}
+
+function unitNote(run, kind, info) {
+  const label = currentUnitLabel(run, kind);
+  const source = run.mapping.unitSources[kind];
+  if (source === 'manual') return `当前 ${label} · 手动选择`;
+  if (source === 'inherited') return `当前 ${label} · 批量确认继承`;
+  if (run.mapping[kind + 'ColIndex'] < 0) return '';
+  if (info.source === 'header') return `当前 ${label} · 第 ${run.table.suggestedHeaderRow} 行表头「${info.headerCell}」`;
+  if (info.source === 'unitRow') return `当前 ${label} · 第 ${run.table.suggestedUnitRow} 行单位「${info.unitCell}」`;
+  return `当前 ${label} · 原表未注明，默认值`;
+}
+
 const activeCheck = computed(() => {
   const run = activeRun.value;
   if (!run) return null;
   const ins = inspections.value.get(run.key);
   const columns = [];
   if (run.table) {
-    const startIdx = Math.max(0, (readNum(run.mapping.startRow) || 1) - 1);
+    const startIdx = dataRowIndex(run.table.rows, run.mapping.startRow, run.table.rowNumbers);
     const sample = run.table.rows[startIdx] || [];
     for (let i = 0; i < run.columnCount; i += 1) {
       const header = run.table.headers[i] || `第${i + 1}列`;
@@ -1156,6 +1229,10 @@ const activeCheck = computed(() => {
     endTemp: formatNum(meta.endTempC, 2),
     errors: ins.errors,
     warnings: ins.warnings,
+    unitConflicts: ins.unitConflicts,
+    numberIssues: ins.numberIssues,
+    tempUnitNote: run.table ? unitNote(run, 'temp', ins.temp) : '',
+    massUnitNote: run.table ? unitNote(run, 'mass', ins.mass) : '',
     encodingNotice: ins.encodingNotice,
     encodingWarning: ins.encodingWarning,
     points: ins.conversion && ins.conversion.ok ? ins.conversion.points : []
@@ -1203,14 +1280,16 @@ const rawPreviewSlice = computed(() => {
     };
   }
   const allRows = run.table.rows || [];
-  const totalRows = allRows.length;
+  const rowCount = allRows.length;
+  const totalRows = run.table.totalRows;
   const colCount = Math.max(run.columnCount || 0, (run.table.headers || []).length);
   const startRowNum = readNum(run.mapping && run.mapping.startRow);
   const validStartRow = Number.isInteger(startRowNum) && startRowNum >= 1 ? startRowNum : null;
-  const sliceStart = validStartRow && validStartRow > 15
-    ? Math.max(0, Math.min(totalRows - 20, validStartRow - 5))
+  const startIdx = dataRowIndex(allRows, validStartRow, run.table.rowNumbers);
+  const sliceStart = startIdx >= 15
+    ? Math.max(0, Math.min(rowCount - 20, startIdx - 4))
     : 0;
-  const sliceEnd = Math.min(totalRows, sliceStart + 20);
+  const sliceEnd = Math.min(rowCount, sliceStart + 20);
   const columns = Array.from({ length: colCount }, (_, index) => ({
     index,
     header: (run.table.headers && run.table.headers[index]) || `第${index + 1}列`
@@ -1222,7 +1301,7 @@ const rawPreviewSlice = computed(() => {
       const val = src[cIdx];
       return val == null ? '' : String(val).trim().slice(0, 24);
     });
-    rows.push({ rowNumber: i + 1, cells });
+    rows.push({ rowNumber: run.table.rowNumbers?.[i] ?? i + 1, cells });
   }
   return {
     columns,
@@ -1349,6 +1428,7 @@ function resetDraft({ meta = {}, draftRuns = [], config = {}, startNotice = '' }
   importErrors.value = [];
   manualError.value = '';
   sheetError.value = '';
+  batchSummary.value = null;
   calculationErrors.value = [];
   completed.value = null;
   previewPage.value = 0;
@@ -1374,6 +1454,7 @@ function triggerFilePicker() {
 
 function addImportedRuns(entries, replace = false) {
   if (!entries.length) return;
+  batchSummary.value = null;
   if (replace) {
     runs.value = entries;
     selectedKey.value = entries[0].key;
@@ -1534,7 +1615,8 @@ function onDropFiles(event) {
 
 function onRateEdited(run) {
   run.rateSource = 'manual';
-  run.suggestion = null;
+  run.adoptedEstimate = null;
+  refreshMappedRate(run);
   completed.value = null;
 }
 
@@ -1577,6 +1659,7 @@ function addManualRun() {
 }
 
 function removeRun(key) {
+  batchSummary.value = null;
   runs.value = runs.value.filter(r => r.key !== key);
   if (selectedKey.value === key) {
     selectedKey.value = runs.value[0] ? runs.value[0].key : '';
@@ -1623,6 +1706,7 @@ async function onSheetChange(event) {
     next.key = run.key;
     next.input.id = run.input.id;
     runs.value.splice(runs.value.indexOf(run), 1, next);
+    batchSummary.value = null;
     previewPage.value = 0;
     completed.value = null;
   } catch (err) {
@@ -1635,68 +1719,155 @@ async function onSheetChange(event) {
 function adoptSuggestion(run) {
   run.rateText = String(run.suggestion.rate);
   run.rateSource = run.suggestion.source;
+  run.adoptedEstimate = run.suggestion.source === 'estimated' ? run.suggestion.rate : null;
   run.suggestion = null;
   completed.value = null;
 }
 
+function ignoreSuggestion(run) {
+  run.ignoredSuggestion = run.suggestion;
+  run.suggestion = null;
+}
+
 function refreshMappedRate(run) {
-  if (run?.table) Object.assign(run, reviewRate(run.table, run.mapping, run.preview,
-    run.rateSource === 'manual' ? run.rateText : null));
+  if (!run?.table) return;
+  const rate = reviewRate(run.table, run.mapping, run.preview, run.rateSource === 'manual' ? run.rateText : null);
+  if (run.adoptedEstimate != null) {
+    rate.rateText = String(run.adoptedEstimate);
+    rate.rateSource = 'estimated';
+    rate.suggestion = null;
+  } else if (rate.suggestion?.rate === run.ignoredSuggestion?.rate &&
+    rate.suggestion?.source === run.ignoredSuggestion?.source) {
+    rate.suggestion = null;
+  }
+  Object.assign(run, rate);
 }
 
 function onMappingEdited() {
   refreshMappedRate(activeRun.value);
+  batchSummary.value = null;
   previewPage.value = 0;
   completed.value = null;
 }
 
-function onColSelect(field, val) {
-  if (!activeRun.value || !activeRun.value.mapping) return;
-  activeRun.value.mapping[field] = val;
-  if (field === 'tempColIndex') activeRun.value.mapping.tempColumnEdited = true;
+function onStartRowEdited() {
+  const run = activeRun.value;
+  run.mappingConfirmed = true;
+  run.mapping.numberChoices = {};
+  run.mapping.numberModes = {};
   onMappingEdited();
 }
 
-function onUnitChange(field, val) {
-  if (!activeRun.value) return;
-  activeRun.value.input[field] = val;
+function onColSelect(field, index) {
+  const run = activeRun.value;
+  if (!run?.mapping) return;
+  const kind = field === 'tempColIndex' ? 'temp' : 'mass';
+  const units = analyzeColumnUnits(run.table, index, kind);
+  run.mapping[field] = index;
+  run.mappingConfirmed = true;
+  delete run.mapping.unitSources[kind];
+  delete run.mapping.confirmedUnits[kind];
+  delete run.mapping.numberChoices[kind];
+  delete run.mapping.numberModes[kind];
+  if (kind === 'temp') {
+    run.mapping.tempColumnEdited = true;
+    run.input.tempUnit = units.unit ?? 'C';
+  } else {
+    run.input.massType = units.massType;
+    run.mapping.massUnit = units.unit ?? 'mg';
+  }
   onMappingEdited();
 }
 
-function findTargetColumn(source, target, sourceIndex) {
-  if (sourceIndex < 0) return null;
-  const header = source.table.headers[sourceIndex];
-  const match = header ? target.table.headers.indexOf(header) : -1;
-  if (match >= 0) return match;
-  return sourceIndex < target.columnCount ? sourceIndex : null;
+function onUnitChange(field, value) {
+  const run = activeRun.value;
+  if (!run) return;
+  run.input[field] = value === 'g' ? 'mass_mg' : value;
+  if (run.mapping) {
+    const kind = field === 'tempUnit' ? 'temp' : 'mass';
+    run.mappingConfirmed = true;
+    run.mapping.unitSources[kind] = 'manual';
+    delete run.mapping.confirmedUnits[kind];
+    if (kind === 'mass') run.mapping.massUnit = value === 'mass_mg' ? 'mg' : value === 'g' ? 'g' : '%';
+  }
+  onMappingEdited();
+}
+
+function confirmUnit(kind) {
+  const run = activeRun.value;
+  run.mappingConfirmed = true;
+  run.mapping.confirmedUnits[kind] = true;
+  run.mapping.unitSources[kind] = 'manual';
+  onMappingEdited();
+}
+
+function confirmNumberModes() {
+  const run = activeRun.value;
+  const kinds = activeCheck.value.numberIssues.map(issue => issue.kind);
+  if (!kinds.length || kinds.some(kind => !run.mapping.numberChoices[kind])) return;
+  run.mappingConfirmed = true;
+  for (const kind of kinds) run.mapping.numberModes[kind] = run.mapping.numberChoices[kind];
+  run.mapping.numberChoices = {};
+  onMappingEdited();
+}
+
+function applyMatchedColumns(run, plan, inherit) {
+  Object.assign(run.mapping, plan.mapping, {
+    tempColumnEdited: true, confirmedUnits: {}, numberModes: {}, numberChoices: {}, unitSources: {}
+  });
+  Object.assign(run.input, plan.input);
+  if (inherit) {
+    run.mappingConfirmed = true;
+    for (const kind of ['temp', 'mass']) {
+      if (!analyzeColumnUnits(run.table, run.mapping[kind + 'ColIndex'], kind).unit) {
+        run.mapping.unitSources[kind] = 'inherited';
+      }
+    }
+  }
+  refreshMappedRate(run);
 }
 
 function applyMappingToAll() {
   const source = activeRun.value;
-  if (!source) return;
+  if (!source?.table || sheetLoading.value) return;
+  const summary = {
+    sourceKey: source.key, sourceName: source.name, applied: 0, pending: [], skipped: [],
+    tempUnit: currentUnitLabel(source, 'temp'), massUnit: currentUnitLabel(source, 'mass')
+  };
   for (const run of runs.value) {
     if (run === source) continue;
-    if (!source.mapping || !run.table) {
-      run.input.tempUnit = source.input.tempUnit;
-      run.input.massType = source.input.massType;
-      continue;
+    const plan = planBatchMapping(source, run);
+    if (plan.status === 'apply') {
+      applyMatchedColumns(run, plan, false);
+      summary.applied++;
+    } else if (plan.status === 'pending') {
+      summary.pending.push(plan);
+    } else {
+      summary.skipped.push(plan);
     }
-
-    const tempColIndex = findTargetColumn(source, run, source.mapping.tempColIndex);
-    const massColIndex = findTargetColumn(source, run, source.mapping.massColIndex);
-    run.mapping.startRow = source.mapping.startRow;
-    const targetTemp = tempColIndex ?? run.mapping.tempColIndex;
-    const targetMass = massColIndex ?? run.mapping.massColIndex;
-    if (targetTemp >= 0 && targetTemp === targetMass) continue;
-    run.mapping.tempColIndex = targetTemp;
-    if (tempColIndex !== null) run.mapping.tempColumnEdited = source.mapping.tempColumnEdited;
-    run.mapping.massColIndex = targetMass;
-    if (tempColIndex !== null) run.input.tempUnit = source.input.tempUnit;
-    if (massColIndex !== null) run.input.massType = source.input.massType;
-    refreshMappedRate(run);
   }
-  onMappingEdited();
-  showToast('已将当前配置应用到全部实验数据', 'success');
+  batchSummary.value = summary;
+  completed.value = null;
+}
+
+function confirmBatchUnits(inherit) {
+  const summary = batchSummary.value;
+  if (!summary || sheetLoading.value) return;
+  const source = runs.value.find(run => run.key === summary.sourceKey);
+  if (!source) return;
+  for (const pending of summary.pending) {
+    const run = runs.value.find(item => item.key === pending.key);
+    if (!run) continue;
+    const plan = planBatchMapping(source, run);
+    if (inherit && plan.status !== 'skip') {
+      applyMatchedColumns(run, plan, true);
+      summary.applied++;
+    } else {
+      summary.skipped.push({ ...plan, reason: inherit ? plan.reason : '已选择保留原配置' });
+    }
+  }
+  summary.pending = [];
+  completed.value = null;
 }
 
 function goBackToStep(target) {
@@ -2137,6 +2308,11 @@ watch(() => appStore.pendingAction, () => {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
+}
+
+.calc-import-review {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .calc-preview-head {

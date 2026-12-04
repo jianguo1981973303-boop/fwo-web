@@ -12,7 +12,8 @@
     "test:heuristics": "node tests/verify_heuristics.js",
     "test:excel": "node tests/verify_multisheet_excel.js",
     "test:web": "node tests/verify_web.js",
-    "test:all": "npm run test:fwo && npm run test:heuristics && npm run test:excel && npm run test:web"
+    "test:import:batch1": "node tests/verify_import_batch1.js",
+    "test:all": "npm run test:fwo && npm run test:heuristics && npm run test:excel && npm run test:web && npm run test:import:batch1"
   },
   "dependencies": {
     "vue": "^3.5.13"
