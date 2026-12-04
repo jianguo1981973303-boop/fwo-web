@@ -2,6 +2,7 @@ import { analyzeNumberColumn, looksNumeric, readNumericCell } from './importNumb
 import { isUnitCell } from './tgaUnits.js';
 
 const PREVIEW_ROWS = 50;
+const DATA_RUN_LENGTH = 3;
 const DELIMITERS = [',', '\t', ';', '  ', ' '];
 const METADATA_LABEL = /^(?:#|(?:sample(?:\s+(?:name|id))?|instrument(?:\s+(?:name|model))?|operator|material|method|date|file(?:\s+name)?|comment|decimal|heating\s*rate|样品(?:名(?:称)?|编号)?|仪器(?:名称|型号)?|操作人(?:员)?|实验日期|实验名称|文件名|升温速率|备注)\s*(?:$|[:：=]))/i;
 const TEMPERATURE_LABEL = /温度|(?:^|[^a-z])temp(?:erature)?(?=$|[^a-z])|^t(?:$|\s*[(\[/°℃])/i;
@@ -85,16 +86,33 @@ function readRows(text, delimiter, limit = Infinity, rowNumbers = null) {
   return rows;
 }
 
-function guessDelimiter(text) {
-  let bestDelimiter = ',';
-  let bestDataScore = -1;
-  let bestWidthCount = 0;
+function findDataRun(rows, end = rows.length) {
+  let length = 0;
+  let width = 0;
+  for (let i = 0; i < end; i++) {
+    const row = rows[i];
+    const numeric = countNumbers(row);
+    const first = row.find(cell => String(cell ?? '').trim() !== '');
+    if (isMetadata(row) || numeric < 2 || (!looksNumeric(first) && numeric * 3 < row.length * 2)) {
+      length = 0;
+      continue;
+    }
+    length = row.length === width ? length + 1 : 1;
+    width = row.length;
+    if (length >= DATA_RUN_LENGTH) return i - DATA_RUN_LENGTH + 1;
+  }
+  return -1;
+}
 
+function scoreDelimiters(text) {
+  let best = { delimiter: ',', dataScore: -1, widthCount: 0, hasRun: false };
   for (const delimiter of DELIMITERS) {
+    const rows = readRows(text, delimiter, PREVIEW_ROWS);
+    const hasRun = findDataRun(rows) >= 0;
     const widths = new Map();
     let dataScore = 0;
     let widthCount = 0;
-    for (const row of readRows(text, delimiter, PREVIEW_ROWS)) {
+    for (const row of rows) {
       if (row.length < 2) continue;
       const numbers = isMetadata(row) ? 0 : countNumbers(row);
       if (numbers >= 2) dataScore += numbers / row.length;
@@ -102,32 +120,72 @@ function guessDelimiter(text) {
       widths.set(row.length, count);
       widthCount = Math.max(widthCount, count);
     }
-    if (dataScore > bestDataScore || (dataScore === bestDataScore && widthCount > bestWidthCount)) {
-      bestDelimiter = delimiter;
-      bestDataScore = dataScore;
-      bestWidthCount = widthCount;
+    if ((hasRun && !best.hasRun) || (hasRun === best.hasRun &&
+      (dataScore > best.dataScore || (dataScore === best.dataScore && widthCount > best.widthCount)))) {
+      best = { delimiter, dataScore, widthCount, hasRun };
     }
   }
-
-  return bestDelimiter;
+  return best;
 }
 
-function suggestLayout(rows, limit = PREVIEW_ROWS) {
-  const preview = rows.slice(0, limit);
-  const numbers = preview.map(row => isMetadata(row) ? 0 : countNumbers(row));
+function guessDelimiter(text) {
+  const initial = scoreDelimiters(text);
+  if (initial.hasRun) return initial.delimiter;
+
+  // Inspect only small windows containing plausible records. Split the entire file
+  // exactly once, after finding the separator.
+  let windowStart = 0;
+  let consecutive = 0;
+  for (const match of text.matchAll(/[^\r\n]*(?:\r\n|\r|\n|$)/g)) {
+    const line = match[0].trim();
+    if (!line || METADATA_LABEL.test(line) || !/\d.*\d/.test(line)) {
+      consecutive = 0;
+      continue;
+    }
+    if (consecutive++ === 0) windowStart = match.index;
+    if (consecutive < DATA_RUN_LENGTH) continue;
+    const candidate = scoreDelimiters(text.slice(windowStart, match.index + match[0].length));
+    if (candidate.hasRun) return candidate.delimiter;
+    consecutive = 0;
+  }
+  return initial.delimiter;
+}
+
+function suggestLayout(rows, limit = PREVIEW_ROWS, scanBeyond = false) {
   const cellText = cell => String(cell ?? '').trim();
+  const isNamedHeader = row => {
+    const temperatureCol = row.findIndex(cell => TEMPERATURE_LABEL.test(cellText(cell)));
+    return temperatureCol >= 0 && countNumbers(row) === 0 && !isMetadata(row) &&
+      row.some((cell, index) => index !== temperatureCol && MASS_LABEL.test(cell));
+  };
+  let offset = 0;
+  let end = limit;
+  let lateData = -1;
+  if (scanBeyond && rows.length > limit && findDataRun(rows, limit) < 0) {
+    lateData = findDataRun(rows);
+    if (lateData >= 0) {
+      offset = Math.max(0, lateData - limit);
+      for (let i = lateData - 1; i >= 0; i--) {
+        if (isNamedHeader(rows[i])) {
+          offset = i;
+          break;
+        }
+      }
+      end = lateData + limit;
+    }
+  }
+  const preview = rows.slice(offset, end);
+  const numbers = preview.map(row => isMetadata(row) ? 0 : countNumbers(row));
   const isUnitRow = row => {
     const cells = row.filter(cellText);
     return cells.length > 0 && cells.every(isUnitCell);
   };
   const isHeader = (row, index) => numbers[index] === 0 && !isMetadata(row) &&
     row.filter(cellText).length >= 2 && !isUnitRow(row);
-  let headerIndex = preview.findIndex(row => {
-    const temperatureCol = row.findIndex(cell => TEMPERATURE_LABEL.test(cellText(cell)));
-    return temperatureCol >= 0 && countNumbers(row) === 0 &&
-      row.some((cell, index) => index !== temperatureCol && MASS_LABEL.test(cell));
-  });
-  const dataIndex = numbers.findIndex((count, index) => index > headerIndex && count >= 2);
+  let headerIndex = preview.findIndex((row, index) =>
+    (lateData < 0 || index + offset < lateData) && isNamedHeader(row));
+  const dataIndex = lateData >= 0 ? lateData - offset :
+    numbers.findIndex((count, index) => index > headerIndex && count >= 2);
 
   if (headerIndex === -1) {
     if (dataIndex === -1) {
@@ -154,9 +212,9 @@ function suggestLayout(rows, limit = PREVIEW_ROWS) {
   }, header.length);
 
   return {
-    suggestedHeaderRow: headerIndex + 1,
-    suggestedUnitRow: unitIndex + 1,
-    suggestedDataStartRow: dataIndex === -1 ? Math.max(headerIndex, unitIndex) + 2 : dataIndex + 1,
+    suggestedHeaderRow: headerIndex < 0 ? 0 : offset + headerIndex + 1,
+    suggestedUnitRow: unitIndex < 0 ? 0 : offset + unitIndex + 1,
+    suggestedDataStartRow: offset + (dataIndex === -1 ? Math.max(headerIndex, unitIndex) + 2 : dataIndex + 1),
     headerRowCells: header.slice(),
     unitRowCells: units.slice(),
     headers: Array.from({ length: width }, (_, index) => {
@@ -266,7 +324,7 @@ function parseTextTable(text, fileName = '', extra = {}) {
   const content = fromExcel ? '' : String(text == null ? '' : text).replace(/^\uFEFF/, '');
   const rowNumbers = fromExcel ? null : [];
   const rows = fromExcel ? text : readRows(content, guessDelimiter(content), Infinity, rowNumbers);
-  const layout = suggestLayout(rows, extra.layoutPreviewRows);
+  const layout = suggestLayout(rows, extra.layoutPreviewRows, !fromExcel);
   const decimalNotation = readDecimalNotation(rows, layout.suggestedDataStartRow - 1);
   if (rowNumbers) {
     for (const field of ['suggestedHeaderRow', 'suggestedUnitRow', 'suggestedDataStartRow']) {
@@ -314,11 +372,13 @@ async function readTextFileFromBrowser(fileOrBytes, fileName) {
 }
 
 function extractPointsFromTable(rows, {
-  startRow = 1, tempColIndex = 0, massColIndex = 1, rowNumbers, decimalNotation, numberModes, massUnit
+  startRow = 1, tempColIndex = 0, massColIndex = 1, rowNumbers, decimalNotation, numberModes, massUnit, excelPercentages
 } = {}) {
   const rawPoints = [];
   const skippedSamples = [];
   let skippedCount = 0;
+  let firstMass = null;
+  let formattedMassCount = 0;
   const startIndex = dataRowIndex(rows, startRow, rowNumbers);
   const temp = analyzeNumberColumn(rows, tempColIndex, startIndex, {
     declared: decimalNotation, choice: numberModes?.temp, rowNumbers
@@ -336,16 +396,20 @@ function extractPointsFromTable(rows, {
     const row = rows[i] || [];
     const temperature = readNumericCell(row[tempColIndex], temp.mode);
     const value = readNumericCell(row[massColIndex], mass.mode);
-    const massMg = value !== null && massUnit === 'g' ? value * 1000 : value;
-    if (temperature === null || !Number.isFinite(massMg)) {
+    const formatted = excelPercentages?.get(i)?.get(massColIndex);
+    const parsedMass = massUnit === 'g' && value !== null ? value * 1000 :
+      massUnit === '%' && formatted !== undefined ? formatted : value;
+    if (temperature === null || !Number.isFinite(parsedMass)) {
       skippedCount++;
       if (skippedSamples.length < 5) skippedSamples.push(`第 ${rowNumbers?.[i] ?? i + 1} 行`);
     } else {
-      rawPoints.push({ temp: temperature, mass: massMg });
+      firstMass ??= { row: rowNumbers?.[i] ?? i + 1, raw: row[massColIndex], value: parsedMass };
+      if (formatted !== undefined) formattedMassCount++;
+      rawPoints.push({ temp: temperature, mass: parsedMass });
     }
   }
 
-  return { rawPoints, validCount: rawPoints.length, skippedCount, skippedSamples, numberIssues };
+  return { rawPoints, validCount: rawPoints.length, skippedCount, skippedSamples, numberIssues, firstMass, formattedMassCount };
 }
 
 function guessHeatingRateFromFileName(fileName) {

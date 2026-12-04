@@ -62,7 +62,7 @@ function writeSample() {
 }
 
 const bytes = writeSample();
-const readOptions = { type: 'array', cellDates: true, cellText: false, nodim: true };
+const readOptions = { type: 'array', cellDates: true, cellText: false, cellNF: true, nodim: true };
 const resolvedSheets = [];
 const { result: inspected, reads: previewReads } = await captureReads(() => inspectExcelWorkbook(bytes, fileName, {
   rateResolver(context) {

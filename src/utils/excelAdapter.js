@@ -1,5 +1,7 @@
 import { guessHeatingRateFromFileName, hasNumericRows, parseTextTable } from './fileParser.js';
 
+const READ_OPTIONS = { type: 'array', cellDates: true, cellText: false, cellNF: true, nodim: true };
+
 function getXlsx() {
   if (typeof globalThis !== 'undefined' && globalThis.XLSX) {
     return globalThis.XLSX;
@@ -7,8 +9,53 @@ function getXlsx() {
   throw new Error('Excel 解析引擎未加载，请刷新页面后重试。');
 }
 
-function readSheetRows(XLSX, sheet) {
-  if (!sheet || !sheet['!ref'] || (sheet['!ref'] === 'A1' && !sheet.A1)) return [];
+function matchesFormatCondition(value, condition) {
+  const [, operator, limit] = condition;
+  const number = Number(limit);
+  switch (operator) {
+    case '<': return value < number;
+    case '<=': return value <= number;
+    case '>': return value > number;
+    case '>=': return value >= number;
+    case '=': return value === number;
+    case '<>': return value !== number;
+    default: return false;
+  }
+}
+
+function isPercentFormat(format, value) {
+  if (typeof format !== 'string' || !format.includes('%')) return false;
+  const sections = [{ percent: false, condition: null }];
+  let literal = false;
+  for (let i = 0; i < format.length; i++) {
+    const char = format[i];
+    if (char === '"') literal = !literal;
+    else if (literal) continue;
+    else if (char === '\\' || char === '_' || char === '*') i++;
+    else if (char === '[') {
+      const end = format.indexOf(']', i + 1);
+      if (end < 0) return false;
+      sections.at(-1).condition ??= format.slice(i + 1, end)
+        .match(/^(<=|>=|<>|<|>|=)\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)$/i);
+      i = end;
+    } else if (char === ';') sections.push({ percent: false, condition: null });
+    else if (char === '%') sections.at(-1).percent = true;
+  }
+  const numeric = sections.slice(0, 3);
+  if (numeric.some(section => section.condition)) {
+    const section = numeric.find(section => section.condition && matchesFormatCondition(value, section.condition)) ??
+      numeric.find(section => !section.condition);
+    return section?.percent === true;
+  }
+  const index = value === 0 && numeric.length > 2 ? 2 : value < 0 && numeric.length > 1 ? 1 : 0;
+  return numeric[index].percent;
+}
+
+function parseSheet(XLSX, sheet, name, layoutPreviewRows) {
+  const excelPercentages = new Map();
+  if (!sheet || !sheet['!ref'] || (sheet['!ref'] === 'A1' && !sheet.A1)) {
+    return { ...parseTextTable([], name), excelPercentages };
+  }
   const range = XLSX.utils.decode_range(sheet['!ref']);
   // 保留左上角空白行列，使网页端行号与 Excel 保持一致。
   range.s = { r: 0, c: 0 };
@@ -19,7 +66,21 @@ function readSheetRows(XLSX, sheet) {
     defval: '',
     blankrows: true
   });
-  return rows.map(row => row.map(cell => (cell instanceof Date ? cell.toISOString() : String(cell))));
+  const sourceRows = rows.map((row, r) => row.map((value, c) => {
+    if (typeof value === 'number') {
+      const cell = sheet[XLSX.utils.encode_cell({ r, c })];
+      if (isPercentFormat(cell?.z, value) && Number.isFinite(value * 100)) {
+        if (!excelPercentages.has(r)) excelPercentages.set(r, new Map());
+        // Decode the stored value, retaining its precision independently of the display format.
+        excelPercentages.get(r).set(c, Number((value * 100).toPrecision(15)));
+      }
+    }
+    return value instanceof Date ? value.toISOString() : String(value);
+  }));
+  return {
+    ...parseTextTable(sourceRows, name, { layoutPreviewRows: layoutPreviewRows ?? sourceRows.length }),
+    excelPercentages
+  };
 }
 
 async function toBytes(fileOrBytes) {
@@ -52,16 +113,15 @@ async function readExcelFileFromBrowser(fileOrBytes, fileName, sheetName) {
     const bytes = await toBytes(fileOrBytes);
     assertXlsxZip(bytes);
 
-    const workbook = XLSX.read(bytes, { type: 'array', cellDates: true, cellText: false, nodim: true });
+    const workbook = XLSX.read(bytes, { ...READ_OPTIONS });
     const sheetNames = workbook.SheetNames || [];
     if (!sheetNames.length) throw new Error('文件中没有工作表。');
 
     const activeSheetName = sheetName || sheetNames[0];
     if (!sheetNames.includes(activeSheetName)) throw new Error(`找不到工作表「${activeSheetName}」。`);
 
-    const rows = readSheetRows(XLSX, workbook.Sheets[activeSheetName]);
     return {
-      ...parseTextTable(rows, name, { layoutPreviewRows: rows.length }),
+      ...parseSheet(XLSX, workbook.Sheets[activeSheetName], name),
       sheetNames,
       activeSheetName,
       rawBytes: bytes
@@ -103,16 +163,15 @@ export async function inspectExcelWorkbook(fileOrBytes, fileName, options = {}) 
     const bytes = await toBytes(fileOrBytes);
     assertXlsxZip(bytes);
 
-    const readOptions = { type: 'array', sheetRows: previewRows, cellDates: true, cellText: false, nodim: true };
+    const readOptions = { ...READ_OPTIONS, sheetRows: previewRows };
     if (options.sheetNames) readOptions.sheets = options.sheetNames;
     const workbook = XLSX.read(bytes, readOptions);
     const sheetNames = options.sheetNames ?? workbook.SheetNames ?? [];
     if (!sheetNames.length) throw new Error('文件中没有工作表。');
 
     const sheets = Array.from(sheetNames, sheetName => {
-      const rows = readSheetRows(XLSX, workbook.Sheets[sheetName]);
-      const { headers, suggestedDataStartRow, decimalNotation } =
-        parseTextTable(rows, name, { layoutPreviewRows: previewRows });
+      const { rows, headers, suggestedDataStartRow, decimalNotation } =
+        parseSheet(XLSX, workbook.Sheets[sheetName], name, previewRows);
       const startIndex = Math.max(0, suggestedDataStartRow - 1);
       const hasNumericData = hasNumericRows(rows, startIndex);
       let suggestion;
@@ -153,7 +212,7 @@ export async function readExcelSheetsBatch(rawBytes, fileName, sheetNames) {
     const bytes = await toBytes(rawBytes);
     assertXlsxZip(bytes);
 
-    const workbook = XLSX.read(bytes, { type: 'array', sheets: uniqueSheetNames, cellDates: true, cellText: false, nodim: true });
+    const workbook = XLSX.read(bytes, { ...READ_OPTIONS, sheets: uniqueSheetNames });
     const allSheetNames = workbook.SheetNames || [];
     const worksheets = workbook.Sheets;
     for (const sheetName of uniqueSheetNames) {
@@ -168,15 +227,12 @@ export async function readExcelSheetsBatch(rawBytes, fileName, sheetNames) {
       }
     }
 
-    return requestedSheetNames.map(sheetName => {
-      const rows = readSheetRows(XLSX, worksheets[sheetName]);
-      return {
-        ...parseTextTable(rows, name, { layoutPreviewRows: rows.length }),
-        sheetNames: allSheetNames,
-        activeSheetName: sheetName,
-        rawBytes: bytes
-      };
-    });
+    return requestedSheetNames.map(sheetName => ({
+      ...parseSheet(XLSX, worksheets[sheetName], name),
+      sheetNames: allSheetNames,
+      activeSheetName: sheetName,
+      rawBytes: bytes
+    }));
   } catch (error) {
     throw excelReadError(name, error);
   }

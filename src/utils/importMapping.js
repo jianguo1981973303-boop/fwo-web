@@ -22,7 +22,8 @@ export function checkFileMapping(table, mapping, columnCount = table.headers.len
   const extracted = errors.length
     ? { rawPoints: [], skippedCount: 0, skippedSamples: [], numberIssues: [] }
     : extractPointsFromTable(table.rows, {
-        ...mapping, startRow, rowNumbers: table.rowNumbers, decimalNotation: table.decimalNotation
+        ...mapping, startRow, rowNumbers: table.rowNumbers, decimalNotation: table.decimalNotation,
+        excelPercentages: table.excelPercentages
       });
   for (const item of unitConflicts) errors.push(`${COLUMN_NAMES[item.kind]}列的两行表头存在单位或信号冲突，请确认。`);
   for (const item of extracted.numberIssues) errors.push(`${COLUMN_NAMES[item.kind]}列有待确认的数字写法。`);

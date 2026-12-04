@@ -361,6 +361,7 @@
           <div class="field">
             <label class="field-label">质量类型</label>
             <span v-if="activeCheck.isFile" class="muted">{{ activeCheck.massUnitNote }}</span>
+            <span v-if="activeCheck.massRecommendation" class="muted">{{ activeCheck.massRecommendation }}</span>
             <div class="radio-row">
               <label class="radio-item">
                 <input
@@ -475,6 +476,9 @@
 
           <div v-if="activeCheck.encodingNotice" class="alert-box alert-info">
             {{ activeCheck.encodingNotice }}
+          </div>
+          <div v-if="activeCheck.importNotices.length" class="alert-box alert-info">
+            <div v-for="item in activeCheck.importNotices" :key="item">{{ item }}</div>
           </div>
 
           <div class="calc-metrics">
@@ -616,7 +620,7 @@
                 <tr>
                   <th>温度（℃）</th>
                   <th>温度（K）</th>
-                  <th>原始质量</th>
+                  <th>计算用质量（{{ activeRun.input.massType === 'mass_mg' ? 'mg' : '%' }}）</th>
                   <th>转化率 α</th>
                 </tr>
               </thead>
@@ -931,7 +935,7 @@ import { runFwoPipeline } from '../core/pipeline.js';
 import { getMockExperiment } from '../core/mockData.js';
 import { dataRowIndex, hasNumericRows, readTextFileFromBrowser } from '../utils/fileParser.js';
 import { inspectExcelWorkbook, readExcelSheetsBatch } from '../utils/excelAdapter.js';
-import { analyzeTgaColumns, resolveSheetHeatingRate } from '../utils/tgaHeuristics.js';
+import { analyzeTgaColumns, isBlankCorrectedMass, resolveSheetHeatingRate } from '../utils/tgaHeuristics.js';
 import { analyzeColumnUnits } from '../utils/tgaUnits.js';
 import { appStore, navigateTab, showModal, showToast } from '../state/appStore.js';
 
@@ -996,7 +1000,10 @@ function excelRunName(table, workbookFirst) {
 
 function createFileRun(table, { previews = [], manualValue = null, workbookId = null, workbookFirst = false } = {}) {
   if (!hasNumericRows(table.rows, 0, 1)) {
-    throw new Error(`「${table.fileName}${table.activeSheetName ? ' · ' + table.activeSheetName : ''}」中未找到温度和质量数值行。`);
+    const help = table.fileType === 'xlsx'
+      ? '请确认选择了包含温度和质量数据的工作表。'
+      : '请核对数据起始行和分隔符，或从仪器重新导出完整的 CSV/TXT 数据表。';
+    throw new Error(`「${table.fileName}${table.activeSheetName ? ' · ' + table.activeSheetName : ''}」中未找到温度和质量数值行。${help}`);
   }
   const { columnCount, mapping, suggestedTempUnit, suggestedMassType } = initTableMapping(table);
   const name = workbookId ? excelRunName(table, workbookFirst) : table.fileName;
@@ -1061,6 +1068,9 @@ function extractEntry(entry) {
   }
   if (entry.mapping.tempColIndex >= 0 && check.temp.source === 'default' && !entry.mapping.unitSources.temp) {
     warnings.push('温度列未标注温标，当前默认按 ℃ 处理，请核对仪器原表。');
+  }
+  if (check.formattedMassCount && entry.mapping.massUnit !== '%') {
+    warnings.push('选中的质量列含 Excel 百分比格式。当前按样品质量读取存储值，请核对质量类型。');
   }
   return { ...check, warnings };
 }
@@ -1214,6 +1224,15 @@ const activeCheck = computed(() => {
     }
   }
   const meta = ins.conversion && ins.conversion.meta ? ins.conversion.meta : {};
+  const importNotices = [];
+  if (run.mapping?.massUnit === 'g' && ins.firstMass) {
+    const { row, raw, value } = ins.firstMass;
+    importNotices.push(`原表按 g 保留原值，计算前换算为 mg。第 ${row} 行 ${raw} g → ${value} mg。`);
+  }
+  if (run.mapping?.massUnit === '%' && ins.formattedMassCount) {
+    importNotices.push(`已按 Excel 百分比格式还原 ${ins.formattedMassCount} 个值，计算保留存储精度。`);
+  }
+  const massHeader = run.table?.headers[run.mapping.massColIndex];
   return {
     name: run.name,
     isFile: Boolean(run.table),
@@ -1233,6 +1252,9 @@ const activeCheck = computed(() => {
     numberIssues: ins.numberIssues,
     tempUnitNote: run.table ? unitNote(run, 'temp', ins.temp) : '',
     massUnitNote: run.table ? unitNote(run, 'mass', ins.mass) : '',
+    massRecommendation: massHeader && isBlankCorrectedMass(massHeader)
+      ? `当前质量列「${massHeader}」已扣除空白，自动识别时优先推荐此类信号。` : '',
+    importNotices,
     encodingNotice: ins.encodingNotice,
     encodingWarning: ins.encodingWarning,
     points: ins.conversion && ins.conversion.ok ? ins.conversion.points : []
@@ -1298,6 +1320,8 @@ const rawPreviewSlice = computed(() => {
   for (let i = sliceStart; i < sliceEnd; i += 1) {
     const src = allRows[i] || [];
     const cells = Array.from({ length: colCount }, (_, cIdx) => {
+      const percent = run.table.excelPercentages?.get(i)?.get(cIdx);
+      if (percent !== undefined) return percent + '%';
       const val = src[cIdx];
       return val == null ? '' : String(val).trim().slice(0, 24);
     });
@@ -1773,8 +1797,10 @@ function onColSelect(field, index) {
     run.mapping.tempColumnEdited = true;
     run.input.tempUnit = units.unit ?? 'C';
   } else {
-    run.input.massType = units.massType;
-    run.mapping.massUnit = units.unit ?? 'mg';
+    const fromExcel = !units.unit && Array.from(run.table.excelPercentages?.values() ?? [])
+      .some(cells => cells.has(index));
+    run.input.massType = fromExcel ? 'tg_percent' : units.massType;
+    run.mapping.massUnit = units.unit ?? (fromExcel ? '%' : 'mg');
   }
   onMappingEdited();
 }

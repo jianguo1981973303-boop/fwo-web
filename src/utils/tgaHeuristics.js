@@ -1,7 +1,7 @@
 import { linearRegression } from '../core/fwo.js';
 import { dataRowIndex } from './fileParser.js';
 import { analyzeNumberColumn, looksNumeric, readNumericCell } from './importNumbers.js';
-import { analyzeColumnUnits, normalizeLabel as normalizeText, temperatureUnit } from './tgaUnits.js';
+import { analyzeColumnUnits, massLabelUnits, normalizeLabel as normalizeText, temperatureUnit } from './tgaUnits.js';
 
 const COMMON_RATES = [1, 2, 2.5, 3, 4, 5, 7.5, 8, 10, 12.5, 15, 20, 25, 30, 40, 50];
 
@@ -12,12 +12,12 @@ const OTHER_TEMP_LABEL = /炉体|炉膛|炉温|参比|(?<![a-z])(?:furnace|refer
 const TIME_LABEL = /时间|(?<![a-z])time(?![a-z])/i;
 const MASS_DISTRACTOR = /气体|流量|流速|基线|参比|热流|微分|导数|(?<![a-z])(?:flow|purge|gas|baseline|reference|dsc|dta|dtg)(?![a-z])|(?<![a-z])deriv/i;
 const BLANK_LABEL = /空白|(?<![a-z])blank(?![a-z])/i;
-const CORRECTED_MASS_LABEL = /(?:扣|减)空白.*(?:质量|重量)/;
-const UNSUBTRACTED_MASS_LABEL = /未减.*(?:质量|重量|(?<![a-z])(?:mass|weight)(?![a-z]))/i;
-const RAW_LABEL = /未减|(?<![a-z])(?:raw|unsubtracted)(?![a-z])/i;
+const CORRECTED_MASS_LABEL = /(?:扣(?:除)?|减(?:去)?|去除)\s*空白|净(?:重|质量)|(?<![a-z])(?:blank[\s_-]*(?:corrected|subtracted)|(?:corrected|net)[\s_-]*(?:mass|weight))(?![a-z])/i;
+const RAW_LABEL = /原始\s*(?:样品\s*)?(?:质量|重量)|未\s*(?:减|扣)|(?<![a-z])(?:raw|unsubtracted|uncorrected)(?![a-z])/i;
 const MASS_LABEL = /质量|重量|净重|(?<![a-z])(?:mass|weight)(?![a-z])|^m(?:$|\s*[(\[/])/i;
 const LOSS_LABEL = /失重率|(?<![a-z])loss(?![a-z])/i;
-const TG_PERCENT_LABEL = /(?:剩余质量|(?<![a-z])tg)\s*[(\[/]?\s*%/i;
+const TG_SIGNAL = /(?<![a-z])tga?(?![a-z])/i;
+const TG_PERCENT_LABEL = /(?:剩余质量|(?<![a-z])tga?)\s*[(\[/]?\s*%/i;
 const WT_PERCENT_LABEL = /(?<![a-z])wt\s*[(\[/]?\s*%/i;
 
 const DATE = /(?<!\d)(?:\d{4}([./-])\d{1,2}\1\d{1,2}|[12]\d{3}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])|(?:\d{4}\s*年\s*)?\d{1,2}\s*月\s*\d{1,2}\s*日)(?!\d)/g;
@@ -29,19 +29,28 @@ const RATE_WITH_LABEL = /(?:升温速率|速率|(?<![a-z])(?:β|beta))\s*(?:[:=_
 const STANDALONE_K_RATE = /(?<![a-z\d.,])(\d+(?:[.,]\d+)?)\s*k(?![a-z\d])/gi;
 const RATE_SUFFIX = /(?:^|[_\s-])(\d+(?:[.,]\d+)?)\s*$/g;
 
-function assessMassColumn(header, rows, startIndex, index, positional = false) {
+export function isBlankCorrectedMass(value) {
+  const header = normalizeText(value);
+  return !MASS_DISTRACTOR.test(header) && !RAW_LABEL.test(header) && CORRECTED_MASS_LABEL.test(header);
+}
+
+function assessMassColumn(header, rows, startIndex, index, { positional = false, excelPercent = false } = {}) {
   if (MASS_DISTRACTOR.test(header)) return null;
-  const uncorrected = UNSUBTRACTED_MASS_LABEL.test(header);
+  const uncorrected = RAW_LABEL.test(header);
+  const corrected = isBlankCorrectedMass(header);
   // 扣过空白或尚未扣空白的样品质量列都可能包含「空白」。
-  if (BLANK_LABEL.test(header) && !uncorrected && !CORRECTED_MASS_LABEL.test(header)) return null;
+  if (BLANK_LABEL.test(header) && !uncorrected && !corrected) return null;
 
   const wtPercent = WT_PERCENT_LABEL.test(header);
+  const { unit } = massLabelUnits(header);
+  const absoluteUnit = unit === 'g' || unit === 'mg';
+  const tgSignal = TG_SIGNAL.test(header);
+  const mass = MASS_LABEL.test(header) || corrected || (tgSignal && absoluteUnit);
   const explicitPercent = TG_PERCENT_LABEL.test(header) ||
-    (MASS_LABEL.test(header) && /%|百分比|percent/i.test(header));
-  const percent = wtPercent || explicitPercent;
-  const loss = LOSS_LABEL.test(header);
-  const mass = MASS_LABEL.test(header) && !RAW_LABEL.test(header);
-  if (!(positional || mass || uncorrected || percent || loss)) return null;
+    (mass && unit === '%') ||
+    (excelPercent && !absoluteUnit && (positional || mass || tgSignal || wtPercent));
+  const loss = !absoluteUnit && LOSS_LABEL.test(header);
+  if (!(positional || mass || explicitPercent || wtPercent || loss)) return null;
 
   let count = 0;
   let min = Infinity;
@@ -60,10 +69,14 @@ function assessMassColumn(header, rows, startIndex, index, positional = false) {
   }
   if (rows.length && (count < 5 || (!hasAmbiguity && min === max))) return null;
 
-  if (mass && !percent && !loss) return { priority: 1, type: 'mass_mg' };
+  if (corrected) {
+    const type = loss ? 'loss_percent' : explicitPercent ? 'tg_percent' : 'mass_mg';
+    return { priority: 0, type };
+  }
+  if (mass && !uncorrected && !explicitPercent && !wtPercent && !loss) return { priority: 1, type: 'mass_mg' };
   if (loss) return { priority: 2, type: 'loss_percent' };
   if (explicitPercent || (wtPercent && (!rows.length || max > 2))) return { priority: 2, type: 'tg_percent' };
-  if (uncorrected) return { priority: 3, type: 'mass_mg' };
+  if (mass && uncorrected) return { priority: 3, type: 'mass_mg' };
   if (positional || (wtPercent && min >= 0 && max <= 1)) {
     return { priority: 4, type: 'mass_mg' };
   }
@@ -82,7 +95,7 @@ function findTemperatureAndTime(labels) {
   return { timeColIndex, tempColIndex, programTempColIndex };
 }
 
-export function detectTgaColumns(headers, rows = [], startRow = 1) {
+export function detectTgaColumns(headers, rows = [], startRow = 1, excelPercentColumns = null) {
   const labels = Array.from(headers ?? [], normalizeText);
   const temperatureColumns = findTemperatureAndTime(labels);
   let tempColIndex = temperatureColumns.tempColIndex;
@@ -90,11 +103,12 @@ export function detectTgaColumns(headers, rows = [], startRow = 1) {
   let massColIndex = -1;
   let mass;
   for (let index = 0; index < labels.length; index += 1) {
-    const candidate = assessMassColumn(labels[index], rows, startIndex, index);
+    const candidate = assessMassColumn(labels[index], rows, startIndex, index, {
+      excelPercent: excelPercentColumns?.has(index) ?? false
+    });
     if (candidate && (!mass || candidate.priority < mass.priority)) {
       mass = candidate;
       massColIndex = index;
-      if (mass.priority === 1) break;
     }
   }
 
@@ -103,7 +117,9 @@ export function detectTgaColumns(headers, rows = [], startRow = 1) {
     if (tempColIndex < 0) tempColIndex = massColIndex === 0 ? 1 : 0;
     if (massColIndex < 0) {
       const index = tempColIndex === 0 ? 1 : 0;
-      mass = assessMassColumn(labels[index] ?? '', rows, startIndex, index, true);
+      mass = assessMassColumn(labels[index] ?? '', rows, startIndex, index, {
+        positional: true, excelPercent: excelPercentColumns?.has(index) ?? false
+      });
       if (mass) massColIndex = index;
     }
   }
@@ -120,7 +136,12 @@ export function detectTgaColumns(headers, rows = [], startRow = 1) {
 
 export function analyzeTgaColumns(table) {
   const startIndex = dataRowIndex(table.rows, table.suggestedDataStartRow, table.rowNumbers);
-  const columns = detectTgaColumns(table.headers, table.rows, startIndex + 1);
+  const excelPercentColumns = new Set();
+  for (const [rowIndex, cells] of table.excelPercentages ?? []) {
+    if (rowIndex < startIndex) continue;
+    for (const col of cells.keys()) excelPercentColumns.add(col);
+  }
+  const columns = detectTgaColumns(table.headers, table.rows, startIndex + 1, excelPercentColumns);
   const temp = analyzeColumnUnits(table, columns.tempColIndex, 'temp');
   const mass = analyzeColumnUnits(table, columns.massColIndex, 'mass');
   return { ...columns, temp, mass, suggestedMassType: mass.conflict ? mass.massType : columns.suggestedMassType };
